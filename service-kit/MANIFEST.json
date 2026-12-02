@@ -18,7 +18,7 @@
     "service-kit/docker/wait-for.sh": "07b69740fd5124906ee7bf21c7dc8f728f914333b0d811cd7d6e46a20c7a96bb",
     "service-kit/gates/check_class_density.py": "e59aaf9801705e3f78c1a4a1a79e26d009ace11306a41f51895c9b6871a7cf68",
     "service-kit/gates/check_docker_shared.py": "d938e24cb192cb4a2a387588ba684ee0fca2f10cd2c7491bb0f6661b56678f93",
-    "service-kit/gates/check_folder_structure.py": "e159f1412dfd6b2005fefd3f62a3587136bf2c9327a2fae806e57ae4ae00cced",
+    "service-kit/gates/check_folder_structure.py": "f6c2a7bcb18918573e55cd1d3a762da3ba20506aeddbd5c398afd3c62da55ef8",
     "service-kit/gates/check_kit_drift.py": "78c81faf3b1c0f34cab5b1529d0283f06c59e157bb3df3a90df3a7cfba1c75ed",
     "service-kit/gates/check_layering.py": "4be2f863585390dcf381ad594cb88dc20d2361958a69c86564018a4950ba59ea",
     "service-kit/gates/check_lifecycle.py": "4fcaf622986e6eb79b25f35fd429954f4d31593b77a594d882e5fbf49a009592",
@@ -166,5 +166,5 @@
       ".github/workflows/ci.yml": "050c634670e68d98c5db8c12e42ad80898ce88ffce70a529d19871cb105c6dbe"
     }
   },
-  "template_revision": "7908d569f8b9518c2527e1aa96d1bea974ec1b85"
+  "template_revision": "9138e1b768e579c02e621705d7fe56a8bf5c8fce"
 }
