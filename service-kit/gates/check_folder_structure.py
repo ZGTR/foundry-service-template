@@ -96,6 +96,7 @@ ALLOWED_TOP_LEVEL = frozenset(
     {
         ".circleci",
         ".claude",
+        ".codex",  # Codex hook wiring (hooks.json), the counterpart of .claude
         ".git",
         ".github",
         "contracts",
