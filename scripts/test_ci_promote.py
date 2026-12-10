@@ -23,10 +23,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CI_PROMOTE = HERE / "ci-promote.sh"
 REQUEST = HERE / "request_release.sh"
-SLOTS = (HERE / "release_budget.py").exists()  # promote.sh claims a release/<day>.<n> slot
-# promote.sh claims a daily slot through scripts/release_budget.py, which this repository does not
-# ship yet: every --apply refuses until that file lands; the daily test proves that moves nothing.
-BUDGET_MISSING = not SLOTS and "release_budget.py" in (HERE / "promote.sh").read_text()
 ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "t",
@@ -69,7 +65,7 @@ class Fixture(unittest.TestCase):
         for path in [
             HERE / name
             for name in ("promote.sh", "release_budget.py", "ci-promote.sh", "request_release.sh")
-            if (HERE / name).exists()  # release_budget.py only where promote.sh has a daily slot
+            if (HERE / name).exists() 
         ] + sorted(HERE.glob("*publish*.py")):
             shutil.copy(path, self.work / "scripts" / path.name)
         (self.work / "scripts" / "release-checks.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
@@ -177,22 +173,12 @@ class CiPromote(Fixture):
 
     def test_daily_runs_the_checks_claims_the_slot_and_fast_forwards_main(self):
         r = self.ci(RELEASE_SHA=self.sha, RELEASE_MODE="daily", PROMOTE_DEPLOY_KEY_B64=self.key())
-        if BUDGET_MISSING:
-            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-            self.assertIn("release_budget.py is missing", r.stderr)
-            self.assertEqual(self.remote("refs/heads/main"), self.main)
-            self.assertFalse((self.home / ".ssh" / "land_once_promote").exists())
-            return
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.remote("refs/heads/main"), self.sha)
         self.assertTrue(self.summary()["promoted"])
-        if SLOTS:
-            day = datetime.now(UTC).strftime("%Y-%m-%d")
-            self.assertTrue(self.remote(f"refs/tags/release/{day}.1"))
-            self.assertEqual(self.summary()["release_tags_today"], [f"release/{day}.1"])
-        else:  # this promote.sh has no daily slot: no release tag, and the green run left a receipt
-            self.assertEqual(self.summary()["release_tags_today"], [])
-            self.assertIn("receipt", r.stdout)
+        day = datetime.now(UTC).strftime("%Y-%m-%d")
+        self.assertTrue(self.remote(f"refs/tags/release/{day}.1"))
+        self.assertEqual(self.summary()["release_tags_today"], [f"release/{day}.1"])
         self.assertFalse((self.home / ".ssh" / "land_once_promote").exists(), "key removed on exit")
 
     def test_a_commit_not_on_develop_is_refused_by_promote(self):
