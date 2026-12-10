@@ -37,6 +37,9 @@ python service-kit/gates/check_service_gates.py
 # iac
 bash scripts/check_service_iac.sh
 
+# The cloud release path (scripts/ci-promote.sh and scripts/request_release.sh).
+python3 -B scripts/test_ci_promote.py
+
 # Docker. A machine with the daemon installed but not running (a cloud sandbox) gets it started; Docker Hub
 # images come through a mirror there, because shared egress IPs hit Docker Hub's anonymous rate limit.
 if ! docker info >/dev/null 2>&1 && [ "$(id -u)" = 0 ] && command -v dockerd >/dev/null; then

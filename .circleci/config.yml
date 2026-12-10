@@ -1,0 +1,75 @@
+# CircleCI for foundry-service-template: ONLY the land-once release path (owner, 10 December 2026).
+#
+# A cloud session cannot push `main`, so it triggers this workflow instead:
+#   bash scripts/request_release.sh <sha> [daily|dry-run]
+# which starts a `develop` pipeline with the release_* parameters. The `promote` job runs
+# scripts/promote.sh unchanged (scripts/ci-promote.sh): fast-forward only, a commit already on develop, and
+# a green receipt on the `receipts` branch or a fresh scripts/release-checks.sh run, then the daily slot
+# (scripts/release_budget.py, which promote.sh requires and this repository does not ship yet).
+# Its push credential is the write deploy key in context land-once-promote-foundry-service-template (restricted to
+# this project's develop pipelines). An ordinary push starts no workflow, so it costs nothing.
+# GitHub Actions (.github/workflows/ci.yml) stays the CI for ordinary pushes.
+
+version: 2.1
+
+parameters:
+  release_sha:
+    type: string
+    default: ""
+  release_mode:
+    type: enum
+    enum: [none, dry-run, daily, owner-approved, incident, urgent]
+    default: none
+  release_reason:
+    type: string
+    default: ""
+  release_urgent_app:
+    type: string
+    default: ""
+
+jobs:
+  promote:
+    machine:
+      image: ubuntu-2204:current
+    resource_class: medium
+    environment:
+      RELEASE_SHA: << pipeline.parameters.release_sha >>
+      RELEASE_MODE: << pipeline.parameters.release_mode >>
+      RELEASE_REASON: << pipeline.parameters.release_reason >>
+      RELEASE_URGENT_APP: << pipeline.parameters.release_urgent_app >>
+    steps:
+      - checkout
+      - run:
+          name: Toolchain (Python 3.11+ with venv, as the release checks need)
+          command: |
+            if ! python3 -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 11))'; then
+              curl -LsSf https://astral.sh/uv/0.5.11/install.sh | sh
+              "$HOME/.local/bin/uv" python install 3.12
+              mkdir -p "$HOME/bin" && ln -sf "$("$HOME/.local/bin/uv" python find 3.12)" "$HOME/bin/python3"
+              echo 'export PATH="$HOME/bin:$PATH"' >> "$BASH_ENV"
+            fi
+      - run:
+          name: Versions
+          command: python3 --version
+      - run:
+          name: Promote (scripts/ci-promote.sh)
+          command: bash scripts/ci-promote.sh
+          no_output_timeout: 45m
+      - store_artifacts:
+          path: /tmp/promote
+          destination: promote
+
+workflows:
+  promote:
+    when:
+      and:
+        - not:
+            equal: [none, << pipeline.parameters.release_mode >>]
+        - equal: [develop, << pipeline.git.branch >>]
+    jobs:
+      - promote:
+          context: land-once-promote-foundry-service-template
+          serial-group: << pipeline.project.slug >>/promote
+          filters:
+            branches:
+              only: develop
