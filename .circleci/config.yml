@@ -5,7 +5,7 @@
 # which starts a `develop` pipeline with the release_* parameters. The `promote` job runs
 # scripts/promote.sh unchanged (scripts/ci-promote.sh): fast-forward only, a commit already on develop, and
 # a green receipt on the `receipts` branch or a fresh scripts/release-checks.sh run, then the daily slot
-# (scripts/release_budget.py, which promote.sh requires and this repository does not ship yet).
+# (scripts/release_budget.py, claimed by promote.sh as tag release/<day>.<n>).
 # Its push credential is the write deploy key in context land-once-promote-foundry-service-template (restricted to
 # this project's develop pipelines). An ordinary push starts no workflow, so it costs nothing.
 # GitHub Actions (.github/workflows/ci.yml) stays the CI for ordinary pushes.

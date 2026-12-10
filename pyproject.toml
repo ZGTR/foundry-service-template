@@ -175,8 +175,9 @@ faulthandler_timeout = 300
 line-length = 100
 target-version = "py312"
 # vendor/ is a byte-identical copy of foundry-contracts; it is linted where it is
-# authored, and a local lint fix here would turn the copy into a fork.
-extend-exclude = ["vendor"]
+# authored, and a local lint fix here would turn the copy into a fork. The shared release budget
+# helper is likewise kept byte-identical across repositories.
+extend-exclude = ["vendor", "scripts/release_budget.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "TID"]
