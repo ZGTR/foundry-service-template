@@ -65,7 +65,6 @@ class Fixture(unittest.TestCase):
         for path in [
             HERE / name
             for name in ("promote.sh", "release_budget.py", "ci-promote.sh", "request_release.sh")
-            if (HERE / name).exists() 
         ] + sorted(HERE.glob("*publish*.py")):
             shutil.copy(path, self.work / "scripts" / path.name)
         (self.work / "scripts" / "release-checks.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
@@ -175,9 +174,9 @@ class CiPromote(Fixture):
         r = self.ci(RELEASE_SHA=self.sha, RELEASE_MODE="daily", PROMOTE_DEPLOY_KEY_B64=self.key())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.remote("refs/heads/main"), self.sha)
-        self.assertTrue(self.summary()["promoted"])
         day = datetime.now(UTC).strftime("%Y-%m-%d")
         self.assertTrue(self.remote(f"refs/tags/release/{day}.1"))
+        self.assertTrue(self.summary()["promoted"])
         self.assertEqual(self.summary()["release_tags_today"], [f"release/{day}.1"])
         self.assertFalse((self.home / ".ssh" / "land_once_promote").exists(), "key removed on exit")
 

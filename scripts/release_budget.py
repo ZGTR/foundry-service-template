@@ -15,8 +15,9 @@ so two agents racing for the same slot cannot both win.
   release-budget status                    # today's releases and what is left
   release-budget claim --sha <rev>         # take today's slot for <rev> (reuses an existing claim)
   release-budget claim --sha <rev> --urgent amal --reason "checkout crash"   # slot 2-3, emails the owner
+  release-budget claim --sha <rev> --owner-approved "recorded reason"  # slot 2-3, explicit owner approval
   release-budget check --sha HEAD [--app amal]   # CI gate: <rev> must hold a valid claim
-  release-budget ready [--wait]            # release train: wait for active work, then say go/skip
+  release-budget ready [--wait]            # release train: go/skip (active work is reported, never waited on)
 
 Exit codes: 0 ok / release now, 1 refused, 2 usage or environment error, 3 wait (ready), 4 nothing
 worth releasing (ready).
@@ -27,6 +28,7 @@ $RELEASE_BUDGET_ENV_FILE (default ~/.config/release-budget.env, KEY=value lines)
   RELEASE_ALERT_SMTP_URL  smtps://user:password@host:465 or smtp://user:password@host:587 (STARTTLS)
   RELEASE_ALERT_FROM      sender address (default: the SMTP user)
 """
+
 import argparse
 import json
 import os
@@ -56,11 +58,12 @@ class Refused(Exception):
 
 # ---------------------------------------------------------------- pure policy (unit tested)
 
+
 def utc_day(now=None):
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
-def decide(entries, sha, urgent_app=None, reason=None, tree=None):
+def decide(entries, sha, urgent_app=None, reason=None, tree=None, *, owner_approved=None):
     """What a claim of ``sha`` gets on a day that already holds ``entries`` (dicts with n, sha, tree).
 
     The same commit, or another commit with the same tree (same bytes), reuses its claim.
@@ -68,16 +71,21 @@ def decide(entries, sha, urgent_app=None, reason=None, tree=None):
     for entry in entries:
         if entry["sha"] == sha or (tree and entry.get("tree") == tree):
             return {"action": "reuse", "n": entry["n"], "notify": False}
+    if owner_approved is not None and (urgent_app or not owner_approved.strip()):
+        raise Refused("An owner-approved release needs a reason and cannot also be urgent.")
     taken = len(entries)
     if taken >= URGENT_LIMIT:
-        raise Refused(f"{taken} releases already today; the hard cap is {URGENT_LIMIT}. Wait for tomorrow (UTC).")
-    if taken < DAILY_LIMIT:
+        raise Refused(
+            f"{taken} releases already today; the hard cap is {URGENT_LIMIT}. Wait for tomorrow (UTC)."
+        )
+    if taken < DAILY_LIMIT or owner_approved:
         return {"action": "claim", "n": taken + 1, "notify": False}
     if not urgent_app:
         raise Refused(
             f"Today's release slot is used ({', '.join(e['tag'] for e in entries)}). The next release is "
             "tomorrow (UTC). Only an absolutely urgent Amal or Thurayya fix may take another slot: "
-            "--urgent amal|thurayya --reason '<why it cannot wait>'.")
+            "--urgent amal|thurayya --reason '<why it cannot wait>'."
+        )
     if urgent_app not in URGENT_APPS:
         raise Refused(f"Urgent slots are for {' and '.join(URGENT_APPS)} only, not {urgent_app}.")
     if not (reason or "").strip():
@@ -91,25 +99,37 @@ def validate(entries, sha, app=None, tree=None):
     Raises Refused."""
     mine = [e for e in entries if e["sha"] == sha or (tree and e.get("tree") == tree)]
     if not mine:
-        raise Refused(f"{sha[:12]} has no release claim (no release/<day>.<n> tag points at it). "
-                      "Claim it first: release-budget claim --sha <sha>.")
+        raise Refused(
+            f"{sha[:12]} has no release claim (no release/<day>.<n> tag points at it). "
+            "Claim it first: release-budget claim --sha <sha>."
+        )
     problems = []
     for entry in sorted(mine, key=lambda e: (e["day"], e["n"])):
         same_day = sorted((e for e in entries if e["day"] == entry["day"]), key=lambda e: e["n"])
         position = [e["tag"] for e in same_day].index(entry["tag"]) + 1
         if position > URGENT_LIMIT:
-            problems.append(f"{entry['tag']} is release {position} on {entry['day']}; the cap is {URGENT_LIMIT}")
+            problems.append(
+                f"{entry['tag']} is release {position} on {entry['day']}; the cap is {URGENT_LIMIT}"
+            )
             continue
         if position > DAILY_LIMIT:
             meta = entry.get("meta") or {}
-            if not meta.get("urgent") or meta.get("app") not in URGENT_APPS or not meta.get("reason"):
+            if meta.get("owner_approved") is True and (meta.get("reason") or "").strip():
+                return entry
+            if (
+                not meta.get("urgent")
+                or meta.get("app") not in URGENT_APPS
+                or not meta.get("reason")
+            ):
                 problems.append(f"{entry['tag']} is an extra release without a valid urgent record")
                 continue
             if not meta.get("notified"):
                 problems.append(f"{entry['tag']} is urgent but records no owner notice")
                 continue
             if app and meta["app"] != app:
-                problems.append(f"{entry['tag']} is an urgent {meta['app']} release; it cannot ship {app}")
+                problems.append(
+                    f"{entry['tag']} is an urgent {meta['app']} release; it cannot ship {app}"
+                )
                 continue
         return entry
     raise Refused("; ".join(problems))
@@ -122,15 +142,20 @@ def classify(subjects):
 
 
 def train_decision(high_value, active, now, cutoff_hour):
-    """release | wait | skip. Wait while work is still active, until the cutoff hour (UTC)."""
+    """release | skip. Active work on develop no longer holds the train (owner, 2026-12-07).
+
+    Agents land on develop all day, so a quiet window never came and the train sat until the cutoff, then raced
+    the tip with a long release run. Receipts are per tree: the train freezes a sha, tests it and promotes exactly
+    it (promote.sh with no sha picks the newest green develop commit), so later landings cannot void it.
+    `active` is still reported, for information only.
+    """
     if not high_value:
         return "skip"
-    if active and now.hour < cutoff_hour:
-        return "wait"
     return "release"
 
 
 # ---------------------------------------------------------------- git / remote
+
 
 def git(repo, *args, check=True):
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
@@ -147,14 +172,64 @@ def tree_of(repo, sha):
     return git(repo, "rev-parse", f"{sha}^{{tree}}").stdout.strip()
 
 
+def tag_already_exists(stderr):
+    """True when a tag push was rejected only because the tag is already on the remote (a lost race).
+
+    Anything else (HTTP 403, "Forbidden", "permission denied", a network error) is a refused push."""
+    return "already exists" in (stderr or "")
+
+
+def push_tag(repo, remote, tag):
+    """Publish a local annotated tag: git push, or the GitHub API when the push is refused
+    (scripts/release_publish.py, owner decision D1(b), 8 December 2026). Returns None when published,
+    "race" when the tag was taken first, else the error text (git's own stderr included)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.dont_write_bytecode = True  # no scripts/__pycache__: the release build refuses a dirty tree
+    from release_publish import Failed, Publisher, Race
+
+    publisher = Publisher(remote, runner=_publish_runner, cwd=str(repo))
+    try:
+        publisher.tag(tag)
+    except Race:
+        return "race"
+    except Failed as failure:
+        return str(failure)
+    for line in publisher.log:
+        print(f"[release-budget] {line}", file=sys.stderr)
+    return None
+
+
+def _publish_runner(args, input=None, cwd=None):
+    """release_publish's runner; git calls go through git() so tests can replace it."""
+    from release_publish import Result
+
+    if args[0] == "git":
+        if input is None:
+            done = git(cwd, *args[1:], check=False)
+            return Result(done.returncode, done.stdout, done.stderr)
+    done = subprocess.run(args, input=input, capture_output=True, text=True, cwd=cwd)
+    return Result(done.returncode, done.stdout, done.stderr)
+
+
 def fetch_tags(repo, remote):
-    git(repo, "fetch", "--quiet", "--force", remote, f"+refs/tags/{TAG_PREFIX}*:refs/tags/{TAG_PREFIX}*")
+    git(
+        repo,
+        "fetch",
+        "--quiet",
+        "--force",
+        remote,
+        f"+refs/tags/{TAG_PREFIX}*:refs/tags/{TAG_PREFIX}*",
+    )
 
 
 def read_entries(repo, day=None):
     pattern = f"refs/tags/{TAG_PREFIX}{day + '.' if day else ''}*"
-    out = git(repo, "for-each-ref", pattern,
-              f"--format={RECORD}%(refname:strip=2){FIELD}%(*objectname){FIELD}%(objectname){FIELD}%(*tree){FIELD}%(tree){FIELD}%(contents)").stdout
+    out = git(
+        repo,
+        "for-each-ref",
+        pattern,
+        f"--format={RECORD}%(refname:strip=2){FIELD}%(*objectname){FIELD}%(objectname){FIELD}%(*tree){FIELD}%(tree){FIELD}%(contents)",
+    ).stdout
     entries = []
     for record in out.split(RECORD):
         if not record.strip():
@@ -167,15 +242,24 @@ def read_entries(repo, day=None):
         for line in contents.splitlines():
             if line.startswith("release-budget: "):
                 try:
-                    meta = json.loads(line[len("release-budget: "):])
+                    meta = json.loads(line[len("release-budget: ") :])
                 except json.JSONDecodeError:
                     meta = {}
-        entries.append({"tag": name, "day": match.group(1), "n": int(match.group(2)),
-                        "sha": peeled or own, "tree": (peeled_tree or own_tree).strip(), "meta": meta})
+        entries.append(
+            {
+                "tag": name,
+                "day": match.group(1),
+                "n": int(match.group(2)),
+                "sha": peeled or own,
+                "tree": (peeled_tree or own_tree).strip(),
+                "meta": meta,
+            }
+        )
     return sorted(entries, key=lambda e: (e["day"], e["n"]))
 
 
 # ---------------------------------------------------------------- owner notice
+
 
 def load_env(environ=os.environ):
     values = {}
@@ -193,8 +277,10 @@ def send_notice(settings, subject, body):
     to = settings.get("RELEASE_URGENT_EMAIL")
     url = settings.get("RELEASE_ALERT_SMTP_URL")
     if not to or not url:
-        raise Refused("An urgent release must email the owner first, and no notice channel is set "
-                      "(RELEASE_URGENT_EMAIL and RELEASE_ALERT_SMTP_URL). Nothing was claimed.")
+        raise Refused(
+            "An urgent release must email the owner first, and no notice channel is set "
+            "(RELEASE_URGENT_EMAIL and RELEASE_ALERT_SMTP_URL). Nothing was claimed."
+        )
     parsed = urlparse(url)
     user, password = unquote(parsed.username or ""), unquote(parsed.password or "")
     message = EmailMessage()
@@ -213,10 +299,13 @@ def send_notice(settings, subject, body):
                 server.login(user, password)
             server.send_message(message)
     except (OSError, smtplib.SMTPException) as error:
-        raise Refused(f"Could not email the owner ({type(error).__name__}); nothing was claimed.") from None
+        raise Refused(
+            f"Could not email the owner ({type(error).__name__}); nothing was claimed."
+        ) from None
 
 
 # ---------------------------------------------------------------- commands
+
 
 def cmd_status(args):
     fetch_tags(args.repo, args.remote)
@@ -224,8 +313,17 @@ def cmd_status(args):
     entries = read_entries(args.repo, day)
     left_normal = max(0, DAILY_LIMIT - len(entries))
     left_urgent = max(0, URGENT_LIMIT - max(len(entries), DAILY_LIMIT))
-    print(json.dumps({"day": day, "releases": [{k: e[k] for k in ("tag", "sha", "meta")} for e in entries],
-                      "normalLeft": left_normal, "urgentLeft": left_urgent}, indent=2))
+    print(
+        json.dumps(
+            {
+                "day": day,
+                "releases": [{k: e[k] for k in ("tag", "sha", "meta")} for e in entries],
+                "normalLeft": left_normal,
+                "urgentLeft": left_urgent,
+            },
+            indent=2,
+        )
+    )
     return 0
 
 
@@ -236,7 +334,14 @@ def cmd_claim(args):
         fetch_tags(args.repo, args.remote)
         day = utc_day()
         entries = read_entries(args.repo, day)
-        verdict = decide(entries, sha, args.urgent, args.reason, tree_of(args.repo, sha))
+        verdict = decide(
+            entries,
+            sha,
+            args.urgent,
+            args.reason,
+            tree_of(args.repo, sha),
+            owner_approved=args.owner_approved,
+        )
         tag = f"{TAG_PREFIX}{day}.{verdict['n']}"
         if verdict["action"] == "reuse":
             print(json.dumps({"tag": tag, "sha": sha, "claimed": False, "reused": True}))
@@ -244,24 +349,50 @@ def cmd_claim(args):
         meta = {"sha": sha, "urgent": verdict["notify"], "by": os.environ.get("USER") or "ci"}
         if verdict["notify"]:
             meta.update(app=args.urgent, reason=args.reason.strip())
+        if args.owner_approved:
+            meta.update(owner_approved=True, reason=args.owner_approved.strip())
         if args.dry_run:
-            print(json.dumps({"tag": tag, "sha": sha, "wouldClaim": True, "wouldEmail": verdict["notify"]}))
+            print(
+                json.dumps(
+                    {"tag": tag, "sha": sha, "wouldClaim": True, "wouldEmail": verdict["notify"]}
+                )
+            )
             return 0
         if verdict["notify"]:
             repo_name = Path(git(args.repo, "rev-parse", "--show-toplevel").stdout.strip()).name
-            send_notice(settings, f"[urgent release {verdict['n']}/{URGENT_LIMIT}] {args.urgent} {repo_name} {day}",
-                        f"An urgent {args.urgent} release is taking slot {verdict['n']} of {URGENT_LIMIT} "
-                        f"on {day} (UTC) in {repo_name}.\n\nCommit: {sha}\nTag: {tag}\nReason: {args.reason.strip()}\n"
-                        f"Earlier today: {', '.join(e['tag'] + ' ' + e['sha'][:12] for e in entries)}\n")
+            send_notice(
+                settings,
+                f"[urgent release {verdict['n']}/{URGENT_LIMIT}] {args.urgent} {repo_name} {day}",
+                f"An urgent {args.urgent} release is taking slot {verdict['n']} of {URGENT_LIMIT} "
+                f"on {day} (UTC) in {repo_name}.\n\nCommit: {sha}\nTag: {tag}\nReason: {args.reason.strip()}\n"
+                f"Earlier today: {', '.join(e['tag'] + ' ' + e['sha'][:12] for e in entries)}\n",
+            )
             meta["notified"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        git(args.repo, "tag", "-a", tag, sha, "-m", f"Release {tag}\n\nrelease-budget: {json.dumps(meta, sort_keys=True)}")
-        pushed = git(args.repo, "push", "--quiet", args.remote, f"refs/tags/{tag}", check=False)
-        if pushed.returncode == 0:
-            print(json.dumps({"tag": tag, "sha": sha, "claimed": True, "urgent": verdict["notify"]}))
+        git(
+            args.repo,
+            "tag",
+            "-a",
+            tag,
+            sha,
+            "-m",
+            f"Release {tag}\n\nrelease-budget: {json.dumps(meta, sort_keys=True)}",
+        )
+        error = push_tag(args.repo, args.remote, tag)
+        if error is None:
+            print(
+                json.dumps({"tag": tag, "sha": sha, "claimed": True, "urgent": verdict["notify"]})
+            )
             return 0
         git(args.repo, "tag", "-d", tag, check=False)
+        if error != "race":
+            raise Refused(
+                f"Could not push {tag}: the remote refused the push (not a lost race). "
+                f"{error[-800:] or '(nothing)'}"
+            )
         if verdict["notify"]:
-            raise Refused(f"Lost the race for {tag} after emailing the owner; re-run to claim the next slot.")
+            raise Refused(
+                f"Lost the race for {tag} after emailing the owner; re-run to claim the next slot."
+            )
         time.sleep(2)
     raise Refused("Could not claim a slot after three attempts (another agent kept taking it).")
 
@@ -284,32 +415,72 @@ def gh_json(repo, *args):
 def readiness(args, now):
     git(args.repo, "fetch", "--quiet", "--prune", args.remote)
     source, target = f"{args.remote}/{args.source}", f"{args.remote}/{args.target}"
-    subjects = git(args.repo, "log", "--no-merges", "--format=%s", f"{target}..{source}").stdout.splitlines()
+    subjects = git(
+        args.repo, "log", "--no-merges", "--format=%s", f"{target}..{source}"
+    ).stdout.splitlines()
     labelled = []
     if not args.no_github:
-        for pr in gh_json(args.repo, "pr", "list", "--state", "merged", "--base", args.source, "--limit", "50",
-                          "--json", "title,labels,mergedAt"):
+        for pr in gh_json(
+            args.repo,
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--base",
+            args.source,
+            "--limit",
+            "50",
+            "--json",
+            "title,labels,mergedAt",
+        ):
             if any(l["name"] == "release:high-value" for l in pr.get("labels", [])):
                 labelled.append(pr["title"])
     high, other = classify(subjects)
     high += [t for t in labelled if t in subjects and t not in high]
     window = now - timedelta(minutes=args.quiet_minutes)
     active = []
-    refs = git(args.repo, "for-each-ref", f"refs/remotes/{args.remote}", "--format=%(refname:strip=3)%00%(committerdate:iso-strict)").stdout
+    refs = git(
+        args.repo,
+        "for-each-ref",
+        f"refs/remotes/{args.remote}",
+        "--format=%(refname:strip=3)%00%(committerdate:iso-strict)",
+    ).stdout
     for line in refs.splitlines():
         name, _, stamp = line.partition("\0")
-        if name in (args.source, args.target, "HEAD", *args.ignore_branch) or name.startswith("release"):
+        if name in (args.source, args.target, "HEAD", *args.ignore_branch) or name.startswith(
+            "release"
+        ):
             continue
         if datetime.fromisoformat(stamp) >= window:
             active.append(f"branch {name}")
     if not args.no_github:
-        for pr in gh_json(args.repo, "pr", "list", "--state", "open", "--base", args.source, "--limit", "100",
-                          "--json", "number,title,isDraft,updatedAt"):
-            if not pr["isDraft"] and datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00")) >= window:
+        for pr in gh_json(
+            args.repo,
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--base",
+            args.source,
+            "--limit",
+            "100",
+            "--json",
+            "number,title,isDraft,updatedAt",
+        ):
+            if (
+                not pr["isDraft"]
+                and datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00")) >= window
+            ):
                 active.append(f"PR #{pr['number']} {pr['title']}")
     decision = train_decision(high, active, now, args.cutoff_hour)
-    return {"decision": decision, "pending": len(subjects), "highValue": high, "active": sorted(set(active)),
-            "cutoffUtc": f"{args.cutoff_hour:02d}:00", "at": now.isoformat(timespec="seconds")}
+    return {
+        "decision": decision,
+        "pending": len(subjects),
+        "highValue": high,
+        "active": sorted(set(active)),
+        "cutoffUtc": f"{args.cutoff_hour:02d}:00",
+        "at": now.isoformat(timespec="seconds"),
+    }
 
 
 def cmd_ready(args):
@@ -322,17 +493,131 @@ def cmd_ready(args):
         time.sleep(args.poll_minutes * 60)
 
 
+# ------------------------------------------------- incident releases (owner, 6 December 2026)
+#
+# "All major issues should be granted release slots immediately, even outside the limit."
+# A production incident (sign-in, checkout, a crash, data loss) takes a release slot NOW,
+# whatever today's count or cap. The reason is recorded on the tag, the owner is emailed
+# (best effort: an incident fix never waits on mail), and `check` accepts the tag on any
+# position. Use it only for a live user-facing breakage.
+#
+#   release-budget incident --sha <rev> --reason "web sign-in broken on Amal and Thurayya"
+
+
+def incident_entry_is_valid(entry):
+    meta = entry.get("meta") or {}
+    return bool(meta.get("incident")) and bool(str(meta.get("reason") or "").strip())
+
+
+_validate_without_incidents = validate
+
+
+def validate(entries, sha, app=None, tree=None):  # noqa: F811  (wraps the daily policy)
+    """An incident claim is valid on any position; everything else follows the daily policy."""
+    for entry in entries:
+        if (
+            entry["sha"] == sha or (tree and entry.get("tree") == tree)
+        ) and incident_entry_is_valid(entry):
+            return entry
+    return _validate_without_incidents(entries, sha, app, tree)
+
+
+def cmd_incident(args):
+    reason = (args.reason or "").strip()
+    if not reason:
+        raise Refused("An incident release needs --reason naming the live breakage.")
+    sha = resolve(args.repo, args.sha)
+    tree = tree_of(args.repo, sha)
+    for _attempt in range(5):
+        fetch_tags(args.repo, args.remote)
+        day = utc_day()
+        entries = read_entries(args.repo, day)
+        for entry in entries:
+            if entry["sha"] == sha or entry.get("tree") == tree:
+                print(
+                    json.dumps({"tag": entry["tag"], "sha": sha, "claimed": False, "reused": True})
+                )
+                return 0
+        n = max((entry["n"] for entry in entries), default=0) + 1
+        tag = f"{TAG_PREFIX}{day}.{n}"
+        meta = {
+            "sha": sha,
+            "incident": True,
+            "reason": reason,
+            "urgent": False,
+            "by": os.environ.get("USER") or "ci",
+        }
+        if args.dry_run:
+            print(json.dumps({"tag": tag, "sha": sha, "wouldClaim": True, "incident": True}))
+            return 0
+        git(
+            args.repo,
+            "tag",
+            "-a",
+            tag,
+            sha,
+            "-m",
+            f"Release {tag} (incident)\n\nrelease-budget: {json.dumps(meta, sort_keys=True)}",
+        )
+        error = push_tag(args.repo, args.remote, tag)
+        if error is None:
+            earlier = ", ".join(e["tag"] + " " + e["sha"][:12] for e in entries)
+            repo_name = Path(git(args.repo, "rev-parse", "--show-toplevel").stdout.strip()).name
+            try:
+                send_notice(
+                    load_env(),
+                    f"[INCIDENT release] {repo_name} {tag}",
+                    f"An incident release took {tag} in {repo_name} (release {n} on {day} UTC; "
+                    f"incident releases ignore the daily cap).\n\nCommit: {sha}\nReason: {reason}\n"
+                    f"Earlier today: {earlier or 'none'}\n",
+                )
+                emailed = True
+            except Refused as error:
+                emailed = False
+                print(
+                    f"[release-budget] WARNING: the owner was NOT emailed about {tag}: {error}",
+                    file=sys.stderr,
+                )
+            print(
+                json.dumps(
+                    {"tag": tag, "sha": sha, "claimed": True, "incident": True, "emailed": emailed}
+                )
+            )
+            return 0
+        git(args.repo, "tag", "-d", tag, check=False)
+        if error != "race":  # a refusal is not a race: retrying cannot help
+            raise Refused(
+                f"Could not push {tag}: the remote refused the push (not a lost race). "
+                f"{error[-800:] or '(nothing)'}"
+            )
+        time.sleep(2)
+    raise Refused("Could not claim an incident slot after five attempts: each tag was taken first.")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--remote", default="origin")
     sub = parser.add_subparsers(dest="command", required=True)
+    incident = sub.add_parser(
+        "incident", help="take a release slot now for a live incident, ignoring the daily cap"
+    )
+    incident.add_argument("--sha", required=True)
+    incident.add_argument("--reason", required=True)
+    incident.add_argument("--dry-run", action="store_true")
     status = sub.add_parser("status")
     status.add_argument("--day")
     claim = sub.add_parser("claim")
     claim.add_argument("--sha", required=True)
     claim.add_argument("--urgent", choices=URGENT_APPS)
     claim.add_argument("--reason")
+    claim.add_argument(
+        "--owner-approved",
+        metavar="REASON",
+        help="the owner explicitly approved an extra same-day release; recorded on the tag",
+    )
     claim.add_argument("--dry-run", action="store_true")
     check = sub.add_parser("check")
     check.add_argument("--sha", default="HEAD")
@@ -340,16 +625,34 @@ def main(argv=None):
     ready = sub.add_parser("ready")
     ready.add_argument("--source", default="develop")
     ready.add_argument("--target", default="main")
-    ready.add_argument("--quiet-minutes", type=int, default=int(os.environ.get("RELEASE_TRAIN_QUIET_MINUTES", 120)))
-    ready.add_argument("--cutoff-hour", type=int, default=int(os.environ.get("RELEASE_TRAIN_CUTOFF_UTC", 18)))
-    ready.add_argument("--wait", action="store_true", help="poll until the decision is release or skip")
+    ready.add_argument(
+        "--quiet-minutes", type=int, default=int(os.environ.get("RELEASE_TRAIN_QUIET_MINUTES", 120))
+    )
+    ready.add_argument(
+        "--cutoff-hour", type=int, default=int(os.environ.get("RELEASE_TRAIN_CUTOFF_UTC", 18))
+    )
+    ready.add_argument(
+        "--wait", action="store_true", help="poll until the decision is release or skip"
+    )
     ready.add_argument("--poll-minutes", type=int, default=20)
-    ready.add_argument("--ignore-branch", action="append", default=["receipts", "gh-pages"],
-                       help="bookkeeping branches whose pushes are not feature work")
-    ready.add_argument("--no-github", action="store_true", help="skip gh (CI without a GitHub token)")
+    ready.add_argument(
+        "--ignore-branch",
+        action="append",
+        default=["receipts", "gh-pages"],
+        help="bookkeeping branches whose pushes are not feature work",
+    )
+    ready.add_argument(
+        "--no-github", action="store_true", help="skip gh (CI without a GitHub token)"
+    )
     args = parser.parse_args(argv)
     try:
-        return {"status": cmd_status, "claim": cmd_claim, "check": cmd_check, "ready": cmd_ready}[args.command](args)
+        return {
+            "status": cmd_status,
+            "claim": cmd_claim,
+            "incident": cmd_incident,
+            "check": cmd_check,
+            "ready": cmd_ready,
+        }[args.command](args)
     except Refused as refusal:
         print(f"release-budget: REFUSED: {refusal}", file=sys.stderr)
         return 1
