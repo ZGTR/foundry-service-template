@@ -1,6 +1,7 @@
 """scripts/promote.sh against real throwaway repos: a bare origin plus clones.
 
-Run: python3 scripts/test_promote.py (or pytest). Every push, refusal and receipt is git's own behaviour.
+Run: python3 scripts/test_promote.py (or pytest). Every push, refusal and receipt is git's own
+behaviour.
 """
 
 import os
@@ -134,7 +135,8 @@ class Promote(unittest.TestCase):
         self.assertEqual(git(self.a, "ls-remote", "origin", RECEIPT_REF), "")
 
     def refuse_receipt_pushes(self):
-        """The origin refuses refs/archive/* the way the 2026-12-08 cloud git proxy did (HTTP 403)."""
+        """The origin refuses refs/archive/* the way the 2026-12-08 cloud git proxy did
+        (HTTP 403)."""
         hook = self.origin / "hooks" / "pre-receive"
         hook.write_text(
             '#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/archive/*)\n'

@@ -1,14 +1,12 @@
 """release_budget claim: a refused tag push is not a lost race (2026-12-08).
 
 A cloud git proxy answered every tag push with HTTP 403, and claim retried three times and blamed
-"another agent". A rejected push because the tag already exists is a lost race and retries; any other
-push failure stops at once and shows git's stderr."""
+"another agent". A rejected push because the tag already exists is a lost race and retries; any
+other push failure stops at once and shows git's stderr."""
 
 import json
 import subprocess
 import sys
-
-sys.dont_write_bytecode = True  # the release build refuses a dirty tree
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -16,12 +14,15 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+sys.dont_write_bytecode = True  # the release build refuses a dirty tree
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_budget as rb  # noqa: E402
 
 FORBIDDEN = (
     "remote: Permission to ZGTR/example.git denied.\n"
-    "fatal: unable to access 'https://github.com/ZGTR/example/': The requested URL returned error: 403\n"
+    "fatal: unable to access 'https://github.com/ZGTR/example/': "
+    "The requested URL returned error: 403\n"
 )
 
 
