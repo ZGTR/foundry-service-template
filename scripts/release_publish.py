@@ -159,7 +159,7 @@ class Publisher:
         ref = f"refs/heads/{branch}"
         if self.push(f"{sha}:{ref}") is None:
             return {"how": "git", "ref": ref, "sha": sha}
-        self.api("PATCH", f"git/{ref.removeprefix('refs/')}", {"sha": sha, "force": False})
+        self.api("PATCH", f"git/{ref}", {"sha": sha, "force": False})
         return {"how": "api", "ref": ref, "sha": sha}
 
     def commit(self, ref: str, commit: str, lease: str | None) -> dict:
@@ -213,7 +213,7 @@ class Publisher:
             {"message": message, "tree": tree, "parents": [lease] if lease else []},
         )["sha"]
         if lease:
-            self.api("PATCH", f"git/{ref.removeprefix('refs/')}", {"sha": new, "force": False})
+            self.api("PATCH", f"git/{ref}", {"sha": new, "force": False})
         else:
             self.api("POST", "git/refs", {"ref": ref, "sha": new})
         return {"how": "api", "ref": ref, "sha": new}
