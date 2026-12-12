@@ -1,11 +1,11 @@
 """release_budget: the owner-approved same-day slot (owner, 3 Dec 2026)."""
 
 import sys
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 
 sys.dont_write_bytecode = True  # the release build refuses a dirty tree
-import unittest
-from datetime import datetime, timezone
-from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_budget as rb  # noqa: E402
@@ -51,7 +51,7 @@ class OwnerApproved(unittest.TestCase):
 class TrainDecision(unittest.TestCase):
     """The train never waits for a quiet develop (owner, 2026-12-07): receipts are per tree."""
 
-    MORNING = datetime(2026, 12, 7, 9, tzinfo=timezone.utc)
+    MORNING = datetime(2026, 12, 7, 9, tzinfo=UTC)
 
     def test_active_work_does_not_hold_the_train(self):
         self.assertEqual(

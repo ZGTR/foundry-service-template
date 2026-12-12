@@ -14,10 +14,13 @@ so two agents racing for the same slot cannot both win.
 
   release-budget status                    # today's releases and what is left
   release-budget claim --sha <rev>         # take today's slot for <rev> (reuses an existing claim)
-  release-budget claim --sha <rev> --urgent amal --reason "checkout crash"   # slot 2-3, emails the owner
-  release-budget claim --sha <rev> --owner-approved "recorded reason"  # slot 2-3, explicit owner approval
+  release-budget claim --sha <rev> --urgent amal --reason "checkout crash"
+                                           # slot 2-3, emails the owner
+  release-budget claim --sha <rev> --owner-approved "recorded reason"
+                                           # slot 2-3, explicit owner approval
   release-budget check --sha HEAD [--app amal]   # CI gate: <rev> must hold a valid claim
-  release-budget ready [--wait]            # release train: go/skip (active work is reported, never waited on)
+  release-budget ready [--wait]            # release train: go/skip
+                                           # (active work is reported, never waited on)
 
 Exit codes: 0 ok / release now, 1 refused, 2 usage or environment error, 3 wait (ready), 4 nothing
 worth releasing (ready).
@@ -37,7 +40,7 @@ import smtplib
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -60,11 +63,12 @@ class Refused(Exception):
 
 
 def utc_day(now=None):
-    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d")
+    return (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%d")
 
 
 def decide(entries, sha, urgent_app=None, reason=None, tree=None, *, owner_approved=None):
-    """What a claim of ``sha`` gets on a day that already holds ``entries`` (dicts with n, sha, tree).
+    """What a claim of ``sha`` gets on a day that already holds ``entries``
+    (dicts with n, sha, tree).
 
     The same commit, or another commit with the same tree (same bytes), reuses its claim.
     Returns {"action": "reuse"|"claim", "n": int, "notify": bool}; raises Refused."""
@@ -76,13 +80,15 @@ def decide(entries, sha, urgent_app=None, reason=None, tree=None, *, owner_appro
     taken = len(entries)
     if taken >= URGENT_LIMIT:
         raise Refused(
-            f"{taken} releases already today; the hard cap is {URGENT_LIMIT}. Wait for tomorrow (UTC)."
+            f"{taken} releases already today; the hard cap is {URGENT_LIMIT}. "
+            "Wait for tomorrow (UTC)."
         )
     if taken < DAILY_LIMIT or owner_approved:
         return {"action": "claim", "n": taken + 1, "notify": False}
     if not urgent_app:
         raise Refused(
-            f"Today's release slot is used ({', '.join(e['tag'] for e in entries)}). The next release is "
+            f"Today's release slot is used ({', '.join(e['tag'] for e in entries)}). "
+            "The next release is "
             "tomorrow (UTC). Only an absolutely urgent Amal or Thurayya fix may take another slot: "
             "--urgent amal|thurayya --reason '<why it cannot wait>'."
         )
@@ -94,7 +100,8 @@ def decide(entries, sha, urgent_app=None, reason=None, tree=None, *, owner_appro
 
 
 def validate(entries, sha, app=None, tree=None):
-    """CI gate: is ``sha`` a valid claim? ``entries`` are every release tag (any day). A commit with the
+    """CI gate: is ``sha`` a valid claim? ``entries`` are every release tag (any day).
+    A commit with the
     same tree as a claimed one is covered (a merge or squash of the claimed develop tip onto main).
     Raises Refused."""
     mine = [e for e in entries if e["sha"] == sha or (tree and e.get("tree") == tree)]
@@ -144,9 +151,10 @@ def classify(subjects):
 def train_decision(high_value, active, now, cutoff_hour):
     """release | skip. Active work on develop no longer holds the train (owner, 2026-12-07).
 
-    Agents land on develop all day, so a quiet window never came and the train sat until the cutoff, then raced
-    the tip with a long release run. Receipts are per tree: the train freezes a sha, tests it and promotes exactly
-    it (promote.sh with no sha picks the newest green develop commit), so later landings cannot void it.
+    Agents land on develop all day, so a quiet window never came and the train sat until the
+    cutoff, then raced the tip with a long release run. Receipts are per tree: the train freezes a
+    sha, tests it and promotes exactly it (promote.sh with no sha picks the newest green develop
+    commit), so later landings cannot void it.
     `active` is still reported, for information only.
     """
     if not high_value:
@@ -173,15 +181,18 @@ def tree_of(repo, sha):
 
 
 def tag_already_exists(stderr):
-    """True when a tag push was rejected only because the tag is already on the remote (a lost race).
+    """True when a tag push was rejected only because the tag is already on the remote
+    (a lost race).
 
-    Anything else (HTTP 403, "Forbidden", "permission denied", a network error) is a refused push."""
+    Anything else (HTTP 403, "Forbidden", "permission denied", a network error) is a refused
+    push."""
     return "already exists" in (stderr or "")
 
 
 def push_tag(repo, remote, tag):
     """Publish a local annotated tag: git push, or the GitHub API when the push is refused
-    (scripts/release_publish.py, owner decision D1(b), 8 December 2026). Returns None when published,
+    (scripts/release_publish.py, owner decision D1(b), 8 December 2026).
+    Returns None when published,
     "race" when the tag was taken first, else the error text (git's own stderr included)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.dont_write_bytecode = True  # no scripts/__pycache__: the release build refuses a dirty tree
@@ -330,7 +341,7 @@ def cmd_status(args):
 def cmd_claim(args):
     sha = resolve(args.repo, args.sha)
     settings = load_env()
-    for attempt in range(3):
+    for _attempt in range(3):
         fetch_tags(args.repo, args.remote)
         day = utc_day()
         entries = read_entries(args.repo, day)
@@ -364,10 +375,11 @@ def cmd_claim(args):
                 settings,
                 f"[urgent release {verdict['n']}/{URGENT_LIMIT}] {args.urgent} {repo_name} {day}",
                 f"An urgent {args.urgent} release is taking slot {verdict['n']} of {URGENT_LIMIT} "
-                f"on {day} (UTC) in {repo_name}.\n\nCommit: {sha}\nTag: {tag}\nReason: {args.reason.strip()}\n"
+                f"on {day} (UTC) in {repo_name}.\n\nCommit: {sha}\nTag: {tag}\n"
+                f"Reason: {args.reason.strip()}\n"
                 f"Earlier today: {', '.join(e['tag'] + ' ' + e['sha'][:12] for e in entries)}\n",
             )
-            meta["notified"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            meta["notified"] = datetime.now(UTC).isoformat(timespec="seconds")
         git(
             args.repo,
             "tag",
@@ -433,7 +445,7 @@ def readiness(args, now):
             "--json",
             "title,labels,mergedAt",
         ):
-            if any(l["name"] == "release:high-value" for l in pr.get("labels", [])):
+            if any(label["name"] == "release:high-value" for label in pr.get("labels", [])):
                 labelled.append(pr["title"])
     high, other = classify(subjects)
     high += [t for t in labelled if t in subjects and t not in high]
@@ -485,7 +497,7 @@ def readiness(args, now):
 
 def cmd_ready(args):
     while True:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         report = readiness(args, now)
         print(json.dumps(report, indent=2), flush=True)
         if report["decision"] != "wait" or not args.wait:
