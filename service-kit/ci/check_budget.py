@@ -47,9 +47,8 @@ NAME = "check-budget.json"
 LIMITS = ("cpuSeconds", "tests", "slowestTest")
 OUT = "CHECK_BUDGET_OUT"
 SUBREAPER = 36  # prctl(2), Linux only
-PACE = (
-    0.056  # seconds of the calculation on the machine whose runs set the limits, 28 December 2026
-)
+# Seconds of the calculation on the machine whose runs set the limits, 28 December 2026.
+PACE = 0.056
 MOST_STRETCH = 3
 
 
