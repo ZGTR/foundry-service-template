@@ -127,6 +127,7 @@ import pytest
 # `ResourceUnavailable`. Re-exported below so callers that learned it from here
 # keep working; it is imported rather than redeclared because two string
 # literals that agree today are the shape this slice is fixing.
+from foundry_testkit import profile_reads
 from foundry_testkit.resources import REQUIRE_ENV
 
 __all__ = [
@@ -1097,6 +1098,7 @@ def pytest_configure(config: pytest.Config) -> None:
     the controller, so N workers would race for one project name and the last
     `down -v` would run while others were still querying.
     """
+    profile_reads.arm()
     if hasattr(config, "workerinput"):
         payload = config.workerinput.get("foundry_real")  # type: ignore[attr-defined]
         if payload is not None:
@@ -1199,6 +1201,16 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef):  # noqa: ANN001, ANN201 - pytest's own hook signature
+    """Tell the profile record how wide the fixture being set up is; see `profile_reads`."""
+    profile_reads.enter_fixture(fixturedef.scope)
+    try:
+        return (yield)
+    finally:
+        profile_reads.leave_fixture()
 
 
 @pytest.fixture(scope="session")

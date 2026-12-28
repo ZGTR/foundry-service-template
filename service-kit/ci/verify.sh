@@ -173,10 +173,12 @@ export REQUIRE_REAL_RESOURCES=1
 # nobody can see. `grep -c` exits 1 on zero matches, which is why its status is
 # deliberately not the function's: the count is captured and the return is
 # explicit.
-collected() {   # $1 = profile, naming this run's collection log
-    local out rc n
-    out=$("$PYTHON" -m pytest tests --collect-only -q -p no:cacheprovider \
-        2>"$LOG_DIR/collect-$1.log")
+collected() {   # $1 = name of this collection's log, then the paths to collect (default: tests)
+    local out rc n log=$1
+    shift
+    [ "$#" -gt 0 ] || set -- tests
+    out=$("$PYTHON" -m pytest "$@" --collect-only -q -p no:cacheprovider \
+        2>"$LOG_DIR/collect-$log.log")
     rc=$?
     if [ "$rc" -ne 0 ]; then
         # PYTEST REPORTS A COLLECTION ERROR ON STDOUT, NOT STDERR. Measured
@@ -185,7 +187,7 @@ collected() {   # $1 = profile, naming this run's collection log
         # stderr EMPTY. The refusal below names this log, so redirecting only
         # stderr would hand the reader a zero-byte file and an instruction to
         # go read it -- a remedy nobody can perform.
-        printf '%s\n' "$out" >>"$LOG_DIR/collect-$1.log"
+        printf '%s\n' "$out" >>"$LOG_DIR/collect-$log.log"
         return 1
     fi
     n=$(printf '%s\n' "$out" | grep -cE '::')
@@ -250,6 +252,27 @@ echo "verify: logs in $LOG_DIR"
 # assigned on only one path through the loop.
 COLLECTED_fake=""
 COLLECTED_real=""
+# TWO SWITCHES A CALLER MAY SET; unset, this script runs what it always ran.
+#
+# VERIFY_WORKERS=<n> runs each pass on n pytest-xdist workers, one test FILE at a
+# time per worker. Only for a suite whose workers share no database.
+#
+# VERIFY_SECOND_PASS=readers runs the `real` pass on the test files that asked for
+# the profile during the `fake` pass; the rest do the same work under either. Both
+# profiles still COLLECT the whole suite, so the comparison below measures what it
+# always did. `second_pass.py` says when it cannot tell, and then every test runs.
+WORKERS=()
+case "${VERIFY_WORKERS:-1}" in
+    1) ;;
+    [2-9] | [1-9][0-9]) WORKERS=(-n "$VERIFY_WORKERS" --dist loadfile) ;;
+    *) echo "verify: REFUSE -- VERIFY_WORKERS=$VERIFY_WORKERS is not a number of workers." >&2; exit 2 ;;
+esac
+case "${VERIFY_SECOND_PASS:-}" in
+    "" | readers) ;;
+    *) echo "verify: REFUSE -- VERIFY_SECOND_PASS=$VERIFY_SECOND_PASS; the only value is 'readers'." >&2; exit 2 ;;
+esac
+PROFILE_READS="$LOG_DIR/profile-reads"
+FIRST_PASS_GREEN=""
 PROFILE_SUMMARY=""
 for profile in fake real; do
     export SEED_PROFILE="$profile"
@@ -274,11 +297,31 @@ for profile in fake real; do
     fi
     eval "COLLECTED_$profile=\$count"
 
+    scope=(tests)
+    narrowed=""
+    if [ "$profile" = real ] && [ "${VERIFY_SECOND_PASS:-}" = readers ] && [ -n "$FIRST_PASS_GREEN" ]; then
+        if "$PYTHON" "$KIT_DIR/ci/second_pass.py" "$PROFILE_READS" \
+            >"$LOG_DIR/second-pass" 2>"$LOG_DIR/second-pass.why" &&
+            scope=() && while IFS= read -r file; do scope+=("$file"); done <"$LOG_DIR/second-pass" &&
+            [ "${#scope[@]}" -gt 0 ] && subset=$(collected real-readers "${scope[@]}"); then
+            narrowed="; ${#scope[@]} file(s) that read the profile, of $count test(s) in all"
+            count=$subset
+        else
+            scope=(tests)
+            sed 's/^/verify: /' "$LOG_DIR/second-pass.why"
+        fi
+    fi
+
     # `-rs` so the log carries the REASON for every skip. A count tells you the
     # floor was breached; only the reason tells you by what, and this log is the
     # only artifact a CI reader gets.
-    "$PYTHON" -m pytest tests --no-header -rs -p no:cacheprovider > "$LOG_DIR/verify-$profile.log" 2>&1
+    if [ "$profile" = fake ] && [ "${VERIFY_SECOND_PASS:-}" = readers ]; then
+        export FOUNDRY_PROFILE_READS="$PROFILE_READS"
+    fi
+    "$PYTHON" -m pytest "${scope[@]}" ${WORKERS[@]+"${WORKERS[@]}"} --no-header -rs \
+        -p no:cacheprovider > "$LOG_DIR/verify-$profile.log" 2>&1
     code=$?
+    unset FOUNDRY_PROFILE_READS
     # The PASSED count from the run's own output. Read here and asserted below
     # rather than trusted: a run that collected nothing exits 0 with "no tests
     # ran", which is the shape the whole comparison exists to refuse.
@@ -397,7 +440,8 @@ for profile in fake real; do
              "different run: a concurrent verify, a stale log, or a truncated read." \
              "Log: $LOG_DIR/verify-$profile.log"
     else
-        echo "verify: PASS pytest[$profile] ($passed passed, $count collected)"
+        echo "verify: PASS pytest[$profile] ($passed passed, $count collected$narrowed)"
+        [ "$profile" = real ] || FIRST_PASS_GREEN=yes
     fi
     PROFILE_SUMMARY="$PROFILE_SUMMARY $profile=$passed/$count(skip=$skipped)"
 done
