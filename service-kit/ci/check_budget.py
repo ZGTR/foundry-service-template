@@ -1,0 +1,246 @@
+"""Fail the merge check when a step costs more than its limit in check-budget.json.
+
+Owner, 28 December 2026: "guards on the new duration so we fail the merge if they are up".
+
+    python3 check_budget.py run STEP -- COMMAND...    run it, then judge its cost
+    python3 check_budget.py run STEP --pytest -- pytest ...
+                                                      and its number of tests and slowest test
+    python3 check_budget.py judge STEP=SECONDS ...    judge costs measured elsewhere
+    python3 check_budget.py raised [BASE]             refuse a limit raised beside other changes
+
+The cost is CPU seconds, not the clock: on a busy machine the clock doubles and CPU seconds rise
+by about a quarter. A run of only some tests has the same limit as all of them; the slowest single
+test has a limit of its own, so one slow new test is red in a short run too. Time that a test only
+waits is not seen.
+
+check-budget.json, at the root of the repository:
+    why          why the limits are what they are
+    measured     CPU seconds per step when the limit was set
+    cpuSeconds   the limit per step; "otherwise" is the limit of a step that is not named
+    tests        the most tests a step may run
+    slowestTest  the most CPU seconds one test of a step may take
+
+The home of this file is ZGTR/foundry-service-template, service-kit/ci/check_budget.py.
+Other repositories hold a copy.
+"""
+
+import json
+import os
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+NAME = "check-budget.json"
+LIMITS = ("cpuSeconds", "tests", "slowestTest")
+OUT = "CHECK_BUDGET_OUT"
+
+
+def limit_of(budget, step):
+    limits = budget.get("cpuSeconds", {})
+    return limits.get(step, limits.get("otherwise"))
+
+
+def over(budget, step, seconds, tests=None, slowest=None):
+    """Every reason why this step breaks its budget. A missing limit or a missing time is one."""
+    out = []
+    limit = limit_of(budget, step)
+    if limit is None:
+        out.append(f"{step} has no limit in {NAME}")
+    elif seconds is None:
+        out.append(f"{step} has no time")
+    elif seconds > limit:
+        was = budget.get("measured", {}).get(step)
+        then = f"; it took {was} when the limit was set" if was is not None else ""
+        out.append(f"{step} took {seconds:.1f} CPU seconds, the limit is {limit}{then}")
+    if tests is not None:
+        most = budget.get("tests", {}).get(step)
+        if most is None:
+            out.append(f"{step} has no limit for its number of tests in {NAME}")
+        elif tests > most:
+            out.append(f"{step} ran {tests} tests, the limit is {most}")
+    if slowest is not None:
+        most = budget.get("slowestTest", {}).get(step)
+        if most is None:
+            out.append(f"{step} has no limit for its slowest test in {NAME}")
+        else:
+            out += [
+                f"{name} took {cost:.1f} CPU seconds, the limit for one test of {step} is {most}"
+                for name, cost in slowest
+                if cost > most
+            ]
+    return out
+
+
+def bad_raise(was, now, files):
+    """Why the limits `now` may not replace `was`: a higher one comes alone, with a new reason."""
+    if was is None:
+        return None
+    higher = []
+    for kind in LIMITS:
+        before, after = was.get(kind, {}), now.get(kind, {})
+        for step, limit in after.items():
+            old = before.get(step, before.get("otherwise"))
+            if old is not None and limit > old:
+                higher.append(f"{kind}.{step} {old} -> {limit}")
+        # A step that loses its own limit falls back to "otherwise", which may be higher.
+        for step in before.keys() - after.keys():
+            if after.get("otherwise", 0) > before[step]:
+                higher.append(f"{kind}.{step} {before[step]} -> {after['otherwise']}")
+    if not higher:
+        return None
+    if now.get("why") == was.get("why"):
+        return f'{", ".join(higher)}: a limit went up and "why" does not say why'
+    others = [f for f in files if f != NAME]
+    if others:
+        return (
+            f"{', '.join(higher)}: a limit went up beside other changes ({', '.join(others[:3])}). "
+            "Raise it in a pull request of its own"
+        )
+    return None
+
+
+def git(*args):
+    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def top():
+    return Path((git("rev-parse", "--show-toplevel") or ".").strip())
+
+
+def read_budget():
+    return json.loads((top() / NAME).read_text())
+
+
+def fail(lines):
+    for line in lines:
+        print(f"[budget] RED: {line}", file=sys.stderr)
+    advice = f"Make it faster, or raise the limit in {NAME}, in a pull request that says why."
+    print(f"[budget] {advice}", file=sys.stderr, flush=True)
+    return 1
+
+
+def raised(base):
+    fork = git("merge-base", base, "HEAD")
+    if fork is None:
+        return fail([f"no {base} to compare the limits with; fetch it first"])
+    fork = fork.strip()
+    before = git("show", f"{fork}:{NAME}")
+    changed = git("diff", "--name-only", fork) or ""
+    changed += git("ls-files", "--others", "--exclude-standard") or ""
+    files = sorted(set(changed.split("\n")) - {""})
+    reason = bad_raise(json.loads(before) if before else None, read_budget(), files)
+    return fail([reason]) if reason else 0
+
+
+def run(step, command, pytest):
+    budget = read_budget()
+    env, out = dict(os.environ), None  # noqa: TID251 - the environment of the command it runs
+    if pytest:
+        out = Path(tempfile.mkdtemp(prefix="check-budget-"))
+        plugin = out / "plugin"
+        plugin.mkdir()
+        shutil.copy(__file__, plugin / "check_budget.py")
+        env[OUT] = str(out)
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(plugin), env.get("PYTHONPATH")]))
+        command = [*command, "-p", "check_budget"]
+    try:
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        status = subprocess.run(command, env=env, check=False).returncode
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        if status:
+            return status if status > 0 else 128 - status
+        seconds = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+        tests = slowest = None
+        if pytest:
+            parts = [json.loads(p.read_text()) for p in out.glob("*.json")]
+            if not parts:
+                return fail([f"{step}: pytest did not report its tests"])
+            tests = sum(p["tests"] for p in parts)
+            slowest = sorted((tuple(s) for p in parts for s in p["slowest"]), key=lambda s: -s[1])[
+                :5
+            ]
+    finally:
+        if out:
+            shutil.rmtree(out, ignore_errors=True)
+    line = f"[budget] {step}: {seconds:.1f} CPU seconds, limit {limit_of(budget, step)}"
+    if pytest:
+        line += f"; {tests} tests, limit {budget.get('tests', {}).get(step)}"
+        if slowest:
+            line += (
+                f"; slowest {slowest[0][1]:.1f}, limit {budget.get('slowestTest', {}).get(step)}"
+                f" ({slowest[0][0]})"
+            )
+    print(line, flush=True)
+    wrong = over(budget, step, seconds, tests, slowest)
+    return fail(wrong) if wrong else 0
+
+
+def judge(pairs):
+    budget, wrong = read_budget(), []
+    for pair in pairs:
+        step, _, text = pair.rpartition("=")
+        try:
+            seconds = float(text)
+        except ValueError:
+            seconds = None
+        limit = limit_of(budget, step)
+        print(f"[budget] {step}: {text or 'no time'} CPU seconds, limit {limit}", flush=True)
+        wrong += over(budget, step, seconds)
+    return fail(wrong) if wrong else 0
+
+
+# --- the pytest half: loaded as a plugin by `run --pytest`, once per worker ---
+
+_seen = {"tests": 0, "slowest": []}
+
+
+def _cpu():
+    return sum(os.times()[:4])
+
+
+try:
+    import pytest as _pytest
+except ImportError:  # the command line needs no pytest
+    _pytest = None
+
+if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
+
+    @_pytest.hookimpl(wrapper=True)
+    def pytest_runtest_protocol(item):
+        start = _cpu()
+        try:
+            return (yield)
+        finally:
+            _seen["tests"] += 1
+            _seen["slowest"] = sorted(
+                [*_seen["slowest"], (item.nodeid, _cpu() - start)], key=lambda s: -s[1]
+            )[:5]
+
+    def pytest_sessionfinish(session):
+        out = Path(os.environ[OUT])  # noqa: TID251 - set by run()
+        if out.is_dir():
+            (out / f"{os.getpid()}.json").write_text(json.dumps(_seen))
+
+
+def main(argv):
+    if argv[:1] == ["raised"] and len(argv) < 3:
+        return raised(argv[1] if len(argv) == 2 else "origin/develop")
+    if argv[:1] == ["judge"] and len(argv) > 1:
+        return judge(argv[1:])
+    if argv[:1] == ["run"] and "--" in argv:
+        cut = argv.index("--")
+        options, command = argv[1:cut], argv[cut + 1 :]
+        pytest = "--pytest" in options
+        steps = [o for o in options if o != "--pytest"]
+        if len(steps) == 1 and command:
+            return run(steps[0], command, pytest)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
