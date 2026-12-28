@@ -10,20 +10,21 @@ Owner, 28 December 2026: "guards on the new duration so we fail the merge if the
 
 The cost is CPU seconds, not the clock: on a busy machine the clock doubles and CPU seconds rise
 by about a quarter. A run of only some tests has the same limit as all of them; the slowest single
-test has a limit of its own, so one slow new test is red in a short run too. Time that a test only
-waits is not seen.
+test has a limit of its own, so one slow new test is red in a short run too. A test is judged by its
+CPU seconds or by half of its clock time, whichever is more, so a test that only waits is seen.
 
 check-budget.json, at the root of the repository:
     why          why the limits are what they are
     measured     CPU seconds per step when the limit was set
     cpuSeconds   the limit per step; "otherwise" is the limit of a step that is not named
     tests        the most tests a step may run
-    slowestTest  the most CPU seconds one test of a step may take
+    slowestTest  the most seconds one test of a step may take
 
 The home of this file is ZGTR/foundry-service-template, service-kit/ci/check_budget.py.
 Other repositories hold a copy.
 """
 
+import ctypes
 import json
 import os
 import resource
@@ -31,11 +32,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 NAME = "check-budget.json"
 LIMITS = ("cpuSeconds", "tests", "slowestTest")
 OUT = "CHECK_BUDGET_OUT"
+SUBREAPER = 36  # prctl(2), Linux only
 
 
 def limit_of(budget, step):
@@ -67,7 +70,7 @@ def over(budget, step, seconds, tests=None, slowest=None):
             out.append(f"{step} has no limit for its slowest test in {NAME}")
         else:
             out += [
-                f"{name} took {cost:.1f} CPU seconds, the limit for one test of {step} is {most}"
+                f"{name} took {cost:.1f} seconds, the limit for one test of {step} is {most}"
                 for name, cost in slowest
                 if cost > most
             ]
@@ -136,6 +139,28 @@ def raised(base):
     return fail([reason]) if reason else 0
 
 
+def call(command, env):
+    """Run the command and count everything it started, a browser that outlives its parent too.
+
+    Linux hands such an orphan to process 1 and its CPU seconds are lost, so there this program
+    asks to be given them. A Mac has no such request, and a limit measured on Linux still holds.
+    """
+    if sys.platform != "linux":
+        return subprocess.run(command, env=env, check=False).returncode
+    ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+    child = subprocess.Popen(command, env=env)
+    while child.returncode is None:
+        pid, status = os.waitpid(-1, 0)
+        if pid == child.pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
+    except ChildProcessError:
+        pass
+    return child.returncode
+
+
 def run(step, command, pytest):
     budget = read_budget()
     env, out = dict(os.environ), None  # noqa: TID251 - the environment of the command it runs
@@ -149,7 +174,7 @@ def run(step, command, pytest):
         command = [*command, "-p", "check_budget"]
     try:
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        status = subprocess.run(command, env=env, check=False).returncode
+        status = call(command, env)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         if status:
             return status if status > 0 else 128 - status
@@ -211,13 +236,14 @@ if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
 
     @_pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(item):
-        start = _cpu()
+        cpu, clock = _cpu(), time.monotonic()
         try:
             return (yield)
         finally:
+            cost = max(_cpu() - cpu, (time.monotonic() - clock) / 2)
             _seen["tests"] += 1
             _seen["slowest"] = sorted(
-                [*_seen["slowest"], (item.nodeid, _cpu() - start)], key=lambda s: -s[1]
+                [*_seen["slowest"], (item.nodeid, cost)], key=lambda s: -s[1]
             )[:5]
 
     def pytest_sessionfinish(session):
