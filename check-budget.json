@@ -1,0 +1,19 @@
+{
+  "why": "From a run of the template itself on 28 December 2026: 4 workers on 4 CPUs, second pass 'readers', OpenTofu installed, other work beside it. Its slowest tests build a whole new service and run that service's own tests. A new service starts with these numbers: replace them with its own after its first run, they will be far lower.",
+  "measured": {
+    "pytest-fake": 695,
+    "pytest-real": 483
+  },
+  "cpuSeconds": {
+    "pytest-fake": 950,
+    "pytest-real": 650
+  },
+  "tests": {
+    "pytest-fake": 1300,
+    "pytest-real": 160
+  },
+  "slowestTest": {
+    "pytest-fake": 190,
+    "pytest-real": 190
+  }
+}

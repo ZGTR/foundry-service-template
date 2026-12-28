@@ -1,13 +1,14 @@
 {
   "files": {
-    "service-kit/README.md": "5c003c0ebac2f4ec250b2b848244e1a5133f166c14a36f5aa9befa077b00476b",
+    "service-kit/README.md": "ab4fe4242c114d5045e719d1cd546fce088cdd4a814263c8e126fe1196244a06",
     "service-kit/ci/arm.sh": "52a19a1f5b94ca2c5742d582e367743d7f864f51d67db25475811a30919f4b6d",
+    "service-kit/ci/check_budget.py": "71fb3c0a92256b00732073d69c24454b816958f9eb72d8d641ab506c417423b9",
     "service-kit/ci/deploy_env.py": "12c0a63157945727203f790f5577a3f28e44b3b5c1b0c9f80b037b82db6b59dd",
     "service-kit/ci/lambda_release.sh": "a84ec5ca2ef3ed2852179188a8e10643d9ae5c8a0e97ec53fdc733ba69085012",
     "service-kit/ci/openapi_breaking.sh": "e827d3f7cea08880fdaad1ac49b14b8577d3f3f28f5be8cf6eadc0305049d7cd",
     "service-kit/ci/second_pass.py": "16ae563d8ec19bedaa32b2cc39834a0b80f6bec0b0c9384836cf3af219f8d226",
     "service-kit/ci/smoke.py": "98235a271cf74b3f6def5ffdb6aa018154c538887981fdee346a8ebdbbc29a05",
-    "service-kit/ci/verify.sh": "2257ba914f769a02ec3e96366c3e1f59243e7425d8b240853ed0da943a63f159",
+    "service-kit/ci/verify.sh": "80a37382cbe80cd4636ef03c891485eb857cff45cad0a774fc53b80a1ef62f17",
     "service-kit/docker/Dockerfile": "8c02ca19d79dc1283953cf03985e32058578a7e70eadc2bb82acffc69f56ea9e",
     "service-kit/docker/README.md": "720e7e9f5ef3d786b2c96ccfc35004c82ded9a3a66ee4f8d2c7f1c81b31283ee",
     "service-kit/docker/compose/localstack.yml": "362d084785260e52c12d35bc6cdae4c516acbbc596df1a907feb26b0658b79dc",
@@ -168,5 +169,5 @@
       ".github/workflows/ci.yml": "050c634670e68d98c5db8c12e42ad80898ce88ffce70a529d19871cb105c6dbe"
     }
   },
-  "template_revision": "32c2b425a3849198ce42a6a40a238e607ee1d750"
+  "template_revision": "5e7621661e6c914aa03ed866dcd62d9c7a90ad98"
 }

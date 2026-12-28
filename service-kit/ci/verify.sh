@@ -252,7 +252,7 @@ echo "verify: logs in $LOG_DIR"
 # assigned on only one path through the loop.
 COLLECTED_fake=""
 COLLECTED_real=""
-# TWO SWITCHES A CALLER MAY SET; unset, this script runs what it always ran.
+# THREE SWITCHES A CALLER MAY SET; unset, this script runs what it always ran.
 #
 # VERIFY_WORKERS=<n> runs each pass on n pytest-xdist workers, one test FILE at a
 # time per worker. Only for a suite whose workers share no database.
@@ -271,6 +271,8 @@ case "${VERIFY_SECOND_PASS:-}" in
     "" | readers) ;;
     *) echo "verify: REFUSE -- VERIFY_SECOND_PASS=$VERIFY_SECOND_PASS; the only value is 'readers'." >&2; exit 2 ;;
 esac
+# VERIFY_BUDGET=1 judges what each pass cost against check-budget.json (`check_budget.py`):
+# the steps are pytest-fake and pytest-real. For a merge gate, not for a release, which runs more.
 PROFILE_READS="$LOG_DIR/profile-reads"
 FIRST_PASS_GREEN=""
 PROFILE_SUMMARY=""
@@ -318,10 +320,14 @@ for profile in fake real; do
     if [ "$profile" = fake ] && [ "${VERIFY_SECOND_PASS:-}" = readers ]; then
         export FOUNDRY_PROFILE_READS="$PROFILE_READS"
     fi
-    "$PYTHON" -m pytest "${scope[@]}" ${WORKERS[@]+"${WORKERS[@]}"} --no-header -rs \
+    budget=()
+    [ "${VERIFY_BUDGET:-}" = 1 ] &&
+        budget=("$PYTHON" "$KIT_DIR/ci/check_budget.py" run "pytest-$profile" --pytest --)
+    ${budget[@]+"${budget[@]}"} "$PYTHON" -m pytest "${scope[@]}" ${WORKERS[@]+"${WORKERS[@]}"} --no-header -rs \
         -p no:cacheprovider > "$LOG_DIR/verify-$profile.log" 2>&1
     code=$?
     unset FOUNDRY_PROFILE_READS
+    [ "${#budget[@]}" -eq 0 ] || grep '^\[budget\]' "$LOG_DIR/verify-$profile.log"
     # The PASSED count from the run's own output. Read here and asserted below
     # rather than trusted: a run that collected nothing exits 0 with "no tests
     # ran", which is the shape the whole comparison exists to refuse.
