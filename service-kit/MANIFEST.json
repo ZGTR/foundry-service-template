@@ -1,12 +1,13 @@
 {
   "files": {
-    "service-kit/README.md": "8b7647be177f68ab7332bbbc82937f5f8979af2f570429db0e36c68ca18110d8",
+    "service-kit/README.md": "5c003c0ebac2f4ec250b2b848244e1a5133f166c14a36f5aa9befa077b00476b",
     "service-kit/ci/arm.sh": "52a19a1f5b94ca2c5742d582e367743d7f864f51d67db25475811a30919f4b6d",
     "service-kit/ci/deploy_env.py": "12c0a63157945727203f790f5577a3f28e44b3b5c1b0c9f80b037b82db6b59dd",
     "service-kit/ci/lambda_release.sh": "a84ec5ca2ef3ed2852179188a8e10643d9ae5c8a0e97ec53fdc733ba69085012",
     "service-kit/ci/openapi_breaking.sh": "e827d3f7cea08880fdaad1ac49b14b8577d3f3f28f5be8cf6eadc0305049d7cd",
+    "service-kit/ci/second_pass.py": "16ae563d8ec19bedaa32b2cc39834a0b80f6bec0b0c9384836cf3af219f8d226",
     "service-kit/ci/smoke.py": "98235a271cf74b3f6def5ffdb6aa018154c538887981fdee346a8ebdbbc29a05",
-    "service-kit/ci/verify.sh": "906843be23bbf638a708afed6ed22452e9efc4488630a59ee427b11742ed8905",
+    "service-kit/ci/verify.sh": "2257ba914f769a02ec3e96366c3e1f59243e7425d8b240853ed0da943a63f159",
     "service-kit/docker/Dockerfile": "8c02ca19d79dc1283953cf03985e32058578a7e70eadc2bb82acffc69f56ea9e",
     "service-kit/docker/README.md": "720e7e9f5ef3d786b2c96ccfc35004c82ded9a3a66ee4f8d2c7f1c81b31283ee",
     "service-kit/docker/compose/localstack.yml": "362d084785260e52c12d35bc6cdae4c516acbbc596df1a907feb26b0658b79dc",
@@ -126,9 +127,10 @@
     "service-kit/testing/foundry_testkit/aws_kit.py": "1b72e0143063c7bdfd153ec2638e663e17327325f76330885c5b1031f3a91cde",
     "service-kit/testing/foundry_testkit/cache_kit.py": "539b3cf11bc3909964b128a5f2bd849806865c3cb8fc5b2c35f8188bd6e832d0",
     "service-kit/testing/foundry_testkit/db_seeder.py": "e62622ed569c0caac4ffa29c02cf5b64f4241c8c6a68614304b7346720c442e1",
-    "service-kit/testing/foundry_testkit/real_profile.py": "9a4828c904e8c927e214dede8bc2b40915dfdb8c4ed62151f73db37567736fe6",
+    "service-kit/testing/foundry_testkit/profile_reads.py": "83793b27df1f1dfda375fff112f79b89ff6a14415688e0912352e83db9598b0e",
+    "service-kit/testing/foundry_testkit/real_profile.py": "47592a4eff44dd42bceeda97dff8a424949b022fac8d1fa2f8ea0304b919e761",
     "service-kit/testing/foundry_testkit/resources.py": "f02aea607fbfa85b00390a8d6c300105f2f8a4ba1c98a15629df34d17f50b698",
-    "service-kit/testing/foundry_testkit/seeded_case.py": "e59afb57962b760894088dfeb905da6d256723cc8c33c18a7c8b3ca6ee930d61",
+    "service-kit/testing/foundry_testkit/seeded_case.py": "c0ce055722b945bf8afbf19c87ed59acfd7cb1af018c030aa2b8d7beb611f969",
     "service-kit/testing/foundry_testkit/settings_surface.py": "2a49d94aada5cce15bab82b06bd6db2f8f78d3898d122352da99f41b263f9487",
     "service-kit/testing/foundry_testkit/store_rows.py": "8a68523a4afcfa10faf9c1deef0ed66fa9795119826342d3bbf3a94af002c972",
     "service-kit/testing/foundry_testkit/timed.py": "894586ac795d4cda5b2f623a3b254d6d95bc6c108b1827d15b1cdd20f62b7114",
@@ -166,5 +168,5 @@
       ".github/workflows/ci.yml": "050c634670e68d98c5db8c12e42ad80898ce88ffce70a529d19871cb105c6dbe"
     }
   },
-  "template_revision": "9138e1b768e579c02e621705d7fe56a8bf5c8fce"
+  "template_revision": "32c2b425a3849198ce42a6a40a238e607ee1d750"
 }
