@@ -17,6 +17,13 @@ SH
 A gate that exits 3 printed a named skip and is tolerated; any other non-zero exit
 stops the run.
 
+The merge check of a service fails when its tests got slower: run
+`VERIFY_BUDGET=1 bash service-kit/ci/verify.sh`. `check-budget.json` holds the limits of each
+test pass: CPU seconds, number of tests and slowest single test. A pass above one is red and is
+named with its old and new time. Make it faster, or raise the limit in a pull request of its own
+whose new `why` says the reason (`check_budget.py raised` refuses anything else); lower it when
+the pass gets faster.
+
 The tests use real PostgreSQL, Redis and AWS endpoints started through Docker Compose,
 not mocks. A skipped test is not a pass: CI sets `REQUIRE_REAL_RESOURCES=1`, so fix the
 missing resource instead of opening a pull request on a skip.
