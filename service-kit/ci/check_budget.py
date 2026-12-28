@@ -5,13 +5,20 @@ Owner, 28 December 2026: "guards on the new duration so we fail the merge if the
     python3 check_budget.py run STEP -- COMMAND...    run it, then judge its cost
     python3 check_budget.py run STEP --pytest -- pytest ...
                                                       and its number of tests and slowest test
-    python3 check_budget.py judge STEP=SECONDS ...    judge costs measured elsewhere
+    python3 check_budget.py judge STEP=SECONDS ...    judge costs measured elsewhere; SECONDS@PACE
+                                                      when the pace was measured beside them
+    python3 check_budget.py pace                      print the machine's pace, for judge
     python3 check_budget.py raised [BASE]             refuse a limit raised beside other changes
 
 The cost is CPU seconds, not the clock: on a busy machine the clock doubles and CPU seconds rise
 by about a quarter. A run of only some tests has the same limit as all of them; the slowest single
 test has a limit of its own, so one slow new test is red in a short run too. A test is judged by its
 CPU seconds or by half of its clock time, whichever is more, so a test that only waits is seen.
+
+A cloud machine can be two to three times slower for a while, and CPU seconds with it. So a fixed
+small calculation is timed before, during and after a step, and a slower machine stretches every
+limit by as much, at most three times. A step that really grew is as much slower as its limit is
+longer, so it stays red. A faster machine changes nothing.
 
 check-budget.json, at the root of the repository:
     why          why the limits are what they are
@@ -32,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -39,6 +47,10 @@ NAME = "check-budget.json"
 LIMITS = ("cpuSeconds", "tests", "slowestTest")
 OUT = "CHECK_BUDGET_OUT"
 SUBREAPER = 36  # prctl(2), Linux only
+PACE = (
+    0.056  # seconds of the calculation on the machine whose runs set the limits, 28 December 2026
+)
+MOST_STRETCH = 3
 
 
 def limit_of(budget, step):
@@ -46,7 +58,49 @@ def limit_of(budget, step):
     return limits.get(step, limits.get("otherwise"))
 
 
-def over(budget, step, seconds, tests=None, slowest=None):
+def pace():
+    """The seconds a fixed calculation takes now: the best of three, so one hiccup is not it."""
+    best = float("inf")
+    for _ in range(3):
+        start, total = time.thread_time(), 0
+        for number in range(1_000_000):
+            total += number * number % 7
+        best = min(best, time.thread_time() - start)
+    return best
+
+
+def stretch_of(seconds):
+    return min(max(seconds / PACE, 1), MOST_STRETCH)
+
+
+class Paces:
+    """The pace before, during (every ten seconds) and after a step."""
+
+    def __enter__(self):
+        self.seen, self.done = [pace()], threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+        return self
+
+    def watch(self):
+        while not self.done.wait(10):
+            self.seen.append(pace())
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+        self.seen.append(pace())
+
+    def step(self):
+        """Three quarters of the samples were at least this fast; of two samples, the slower."""
+        return stretch_of(sorted(self.seen)[len(self.seen) * 3 // 4])
+
+    def one_test(self):
+        """A single test can fall in the slowest moment."""
+        return stretch_of(max(self.seen))
+
+
+def over(budget, step, seconds, tests=None, slowest=None, stretch=1, stretch_test=1):
     """Every reason why this step breaks its budget. A missing limit or a missing time is one."""
     out = []
     limit = limit_of(budget, step)
@@ -54,9 +108,11 @@ def over(budget, step, seconds, tests=None, slowest=None):
         out.append(f"{step} has no limit in {NAME}")
     elif seconds is None:
         out.append(f"{step} has no time")
-    elif seconds > limit:
+    elif seconds > limit * stretch:
         was = budget.get("measured", {}).get(step)
         then = f"; it took {was} when the limit was set" if was is not None else ""
+        if stretch > 1:
+            then += f" (stretched to {limit * stretch:.1f}, this machine is slower)"
         out.append(f"{step} took {seconds:.1f} CPU seconds, the limit is {limit}{then}")
     if tests is not None:
         most = budget.get("tests", {}).get(step)
@@ -72,7 +128,7 @@ def over(budget, step, seconds, tests=None, slowest=None):
             out += [
                 f"{name} took {cost:.1f} seconds, the limit for one test of {step} is {most}"
                 for name, cost in slowest
-                if cost > most
+                if cost > most * stretch_test
             ]
     return out
 
@@ -174,7 +230,8 @@ def run(step, command, pytest):
         command = [*command, "-p", "check_budget"]
     try:
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        status = call(command, env)
+        with Paces() as paces:
+            status = call(command, env)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         if status:
             return status if status > 0 else 128 - status
@@ -199,8 +256,10 @@ def run(step, command, pytest):
                 f"; slowest {slowest[0][1]:.1f}, limit {budget.get('slowestTest', {}).get(step)}"
                 f" ({slowest[0][0]})"
             )
+    if paces.step() > 1.05:
+        line += f"; limits stretched {paces.step():.2f} times, this machine is slower"
     print(line, flush=True)
-    wrong = over(budget, step, seconds, tests, slowest)
+    wrong = over(budget, step, seconds, tests, slowest, paces.step(), paces.one_test())
     return fail(wrong) if wrong else 0
 
 
@@ -208,13 +267,14 @@ def judge(pairs):
     budget, wrong = read_budget(), []
     for pair in pairs:
         step, _, text = pair.rpartition("=")
+        text, _, beside = text.partition("@")
         try:
-            seconds = float(text)
+            seconds, stretch = float(text), stretch_of(float(beside or PACE))
         except ValueError:
-            seconds = None
+            seconds, stretch = None, 1
         limit = limit_of(budget, step)
         print(f"[budget] {step}: {text or 'no time'} CPU seconds, limit {limit}", flush=True)
-        wrong += over(budget, step, seconds)
+        wrong += over(budget, step, seconds, stretch=stretch)
     return fail(wrong) if wrong else 0
 
 
@@ -255,6 +315,9 @@ if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
 def main(argv):
     if argv[:1] == ["raised"] and len(argv) < 3:
         return raised(argv[1] if len(argv) == 2 else "origin/develop")
+    if argv == ["pace"]:
+        print(f"{pace():.4f}")
+        return 0
     if argv[:1] == ["judge"] and len(argv) > 1:
         return judge(argv[1:])
     if argv[:1] == ["run"] and "--" in argv:

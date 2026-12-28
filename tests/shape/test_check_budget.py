@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -10,6 +11,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[2] / "service-kit/ci/check_budget.py"
+spec = importlib.util.spec_from_file_location("check_budget", SCRIPT)
+check_budget = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_budget)
 WIDE = {
     "why": "first limits",
     "measured": {"unit": 1.0},
@@ -18,11 +22,12 @@ WIDE = {
     "slowestTest": {"unit": 20},
 }
 QUICK = "def test_quick():\n    pass\n"
+# Four seconds: above three times the limits below, the most a slower machine may stretch them.
 SLOW = """
 import time
 
 def test_slow():
-    end = time.process_time() + 1.2
+    end = time.process_time() + 4
     while time.process_time() < end:
         pass
 """
@@ -98,7 +103,7 @@ def test_one_slow_test_is_red_in_a_run_far_below_the_limit(repo: Path, workers: 
 
 
 def test_a_test_that_only_waits_is_judged_by_half_its_clock_time(repo: Path) -> None:
-    write(repo, {**WIDE, "slowestTest": {"unit": 1}})
+    write(repo, {**WIDE, "slowestTest": {"unit": 0.3}})
     (repo / "test_it.py").write_text("import time\n\ndef test_waits():\n    time.sleep(2.4)\n")
     done = run_tests(repo)
     assert done.returncode == 1, done.stdout
@@ -107,12 +112,31 @@ def test_a_test_that_only_waits_is_judged_by_half_its_clock_time(repo: Path) -> 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux hands over an orphan's time")
 def test_a_program_that_outlives_its_parent_is_counted(repo: Path) -> None:
-    write(repo, {**WIDE, "cpuSeconds": {"unit": 1}})
+    write(repo, {**WIDE, "cpuSeconds": {"unit": 0.5}})
     busy = "import time\nwhile time.process_time() < 2: pass"
     (repo / "busy.py").write_text(busy)
     orphan = "(setsid sh -c 'python3 busy.py; touch done' &); until [ -e done ]; do sleep 0.2; done"
     done = call(repo, "run", "unit", "--", "sh", "-c", orphan + "; sleep 1")
     assert "RED: unit took" in done.stderr
+
+
+def test_a_slower_machine_stretches_a_limit_at_most_three_times(repo: Path) -> None:
+    normal = check_budget.PACE
+    write(repo, {"why": "x", "cpuSeconds": {"unit": 10}})
+    assert call(repo, "judge", f"unit=15@{normal}").returncode == 1
+    assert call(repo, "judge", f"unit=15@{normal * 2}").returncode == 0
+    assert call(repo, "judge", f"unit=21@{normal * 2}").returncode == 1, "a step that doubled"
+    assert call(repo, "judge", f"unit=31@{normal * 50}").returncode == 1
+    assert call(repo, "judge", f"unit=9.9@{normal / 5}").returncode == 0, "a faster machine"
+    assert "unit has no time" in call(repo, "judge", "unit=5@x").stderr
+
+
+def test_a_short_spell_counts_for_one_test_and_a_long_one_for_the_step() -> None:
+    paces = check_budget.Paces()
+    paces.seen = [check_budget.PACE] * 9 + [check_budget.PACE * 2]
+    assert (paces.step(), paces.one_test()) == (1, 2)
+    paces.seen = [check_budget.PACE, check_budget.PACE * 2]
+    assert paces.step() == 2
 
 
 def test_more_tests_than_the_limit_is_red(repo: Path) -> None:
