@@ -29,6 +29,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from foundry_testkit import profile_reads
+
 __all__ = [
     "SeededAPICase",
     "SeedProfile",
@@ -65,7 +67,11 @@ def active_profile(default: SeedProfile = "fake") -> SeedProfile:
     ``composition/config.py`` is the only PRODUCTION module allowed to read
     the environment (S2); test support is not production code, and the arm
     selector has to come from outside the test to let one suite run twice.
+
+    Read it only through here: ``profile_reads`` records who asked, which is
+    how ``verify.sh`` can leave the other tests out of the second run.
     """
+    profile_reads.note()
     return os.environ.get("SEED_PROFILE", default)
 
 
