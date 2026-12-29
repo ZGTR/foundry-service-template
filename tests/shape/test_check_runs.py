@@ -137,6 +137,31 @@ def test_a_step_nobody_declared_breaks_the_ceiling(repo: Path) -> None:
     assert whole(repo, "python3 more.py", "full").returncode == 1, "not even a step"
 
 
+def test_what_a_command_says_about_itself_goes_with_its_step(repo: Path) -> None:
+    (repo / "says.sh").write_text("sleep 1.2; $B note tests=4 waited=1; $B note tests=3")
+    commit(repo, "a runner that waits")
+    assert whole(repo, "$B run unit -- sh says.sh").returncode == 0
+    (record,) = sent(repo, 1)
+    (unit,) = record["steps"]
+    assert (unit["tests"], unit["waited"], record["waited"]) == (7, 1, 1)
+    assert unit["ran"] < unit["waited"] + 5 and record["ran"] >= unit["ran"] >= 0.2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_a_check_can_ask_before_it_writes_its_own_receipt(repo: Path) -> None:
+    limits(repo, {**BUDGET, "ceiling": {"full": 0.7, "wide": 60}})
+    (repo / "more.py").write_text(BUSY.format(3))  # above three times the ceiling
+    script = "python3 more.py; $B ceiling && touch receipt"
+    assert whole(repo, script, "wide").returncode == 0
+    assert (repo / "receipt").exists()
+    (repo / "receipt").unlink()
+    done = whole(repo, script, "full")
+    assert done.returncode == 1 and "the ceiling is 0.7" in done.stderr
+    assert not (repo / "receipt").exists()
+    kept = whole(repo, "python3 more.py & sleep 0.1; wait; $B ceiling || exit 5", "full")
+    assert kept.returncode == 5, "one verdict, not two"
+
+
 def test_a_kind_without_a_ceiling_is_red(repo: Path) -> None:
     limits(repo, {**BUDGET, "ceiling": {"full": 60}})
     assert "no ceiling for a run of kind small" in whole(repo, STEP, "small").stderr

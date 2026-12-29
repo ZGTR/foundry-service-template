@@ -12,6 +12,10 @@ Owner, 28 December 2026: "guards on the new duration so we fail the merge if the
                                                       when the pace was measured beside them
     python3 check_budget.py note kind=full waited=9   tell the record what kind of run this is and
                                                       how long it stood in line (seconds, added up)
+                                                      tests=5, inside a step: how many it ran
+    python3 check_budget.py ceiling                   hold what the check cost so far to it, now;
+                                                      for a check that writes a receipt of its own,
+                                                      right before it does
     python3 check_budget.py pace                      print the machine's pace, for judge
     python3 check_budget.py raised [BASE]             refuse a limit raised beside other changes
 
@@ -77,6 +81,7 @@ OUT = "CHECK_BUDGET_OUT"
 # Set by `whole` for everything it starts: the file its steps add to, the checkout it runs in (a
 # test that runs a check in another repository must not add to it), and the step they are inside.
 RUN, RUN_ROOT, INSIDE = "CHECK_RUN", "CHECK_RUN_ROOT", "CHECK_RUN_INSIDE"
+RUN_PID = "CHECK_RUN_PID"  # the process of `whole`
 SUBREAPER = 36  # prctl(2), Linux only
 # Seconds of the calculation on the machine whose runs set the limits, 28 December 2026.
 PACE = 0.056
@@ -264,9 +269,63 @@ def content_id(budget, step, command=(), pytest=False):
 
 def note(**line):
     """Add a line to the record of the run this is part of, if it is part of one."""
-    if ENV.get(RUN) and ENV.get(RUN_ROOT) == str(top()):
+    if in_a_run():
         with open(ENV[RUN], "a") as file:
             file.write(json.dumps(line) + "\n")
+
+
+def in_a_run():
+    return bool(ENV.get(RUN)) and ENV.get(RUN_ROOT) == str(top())
+
+
+def so_far(root):
+    """CPU seconds of process `root`'s children and of all they started, while they still run."""
+    table = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            text = stat.read_text()
+        except OSError:
+            continue  # it ended
+        fields = text[text.rindex(")") + 2 :].split()
+        own, waited_for = (sum(map(int, fields[at : at + 2])) for at in (11, 13))
+        table[int(stat.parent.name)] = (int(fields[1]), own, waited_for)
+    total, mine, grew = table[root][2], {root}, True
+    while grew:
+        more = {pid for pid, (parent, *_) in table.items() if parent in mine} - mine
+        total += sum(table[pid][1] + table[pid][2] for pid in more)
+        mine |= more
+        grew = bool(more)
+    return total / os.sysconf("SC_CLK_TCK")
+
+
+def ceiling():
+    """Judge the whole check before its end. `whole` then takes this answer for its own."""
+    if not in_a_run() or sys.platform != "linux":
+        return 0  # `whole` judges at the end
+    lines = [json.loads(line) for line in Path(ENV[RUN]).read_text().splitlines()]
+    steps = [line for line in lines if "step" in line]
+    slow = sorted([stretch_of(pace()), *(s["slow"] for s in steps)])
+    seconds = so_far(int(ENV[RUN_PID]))
+    kind = kind_of(lines, ENV.get("CHECK_RUN_KIND"))
+    wrong = over_ceiling(read_budget(), kind, seconds, steps, slow[len(slow) * 3 // 4])
+    print(f"[budget] so far {seconds:.1f} CPU seconds ({kind})", flush=True)
+    note(judged=bool(wrong))
+    return fail(wrong) if wrong else 0
+
+
+def kind_of(lines, given):
+    return next((line["kind"] for line in reversed(lines) if "kind" in line), given)
+
+
+def told(steps, lines):
+    """Put what a command said about itself with the step it ran in."""
+    for line in lines:
+        step = next((s for s in reversed(steps) if s["step"] == line.get("of")), None)
+        if step and "tests" in line:
+            step["tests"] = (step.get("tests") or 0) + line["tests"]
+        if step and "waited" in line:
+            step["waited"] = round(step.get("waited", 0) + line["waited"], 1)
+            step["ran"] = round(step["ran"] - line["waited"], 1)
 
 
 def whole(kind, command):
@@ -286,7 +345,8 @@ def whole(kind, command):
     with tempfile.TemporaryDirectory(prefix="check-run-") as folder:
         file = Path(folder) / "lines"
         file.touch()
-        env = {**ENV, RUN: str(file), RUN_ROOT: str(root)}
+        env = {**ENV, RUN: str(file), RUN_ROOT: str(root), RUN_PID: str(os.getpid())}
+        env |= {"CHECK_RUN_KIND": kind}
         env.pop(INSIDE, None)
         before, clock = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
         with Paces() as paces:
@@ -295,8 +355,10 @@ def whole(kind, command):
         lines = [json.loads(line) for line in file.read_text().splitlines()]
     steps = [line for line in lines if "step" in line]
     waited = sum(line.get("waited", 0) for line in lines)
-    kind = next((line["kind"] for line in reversed(lines) if "kind" in line), kind)
-    wrong = [] if status else over_ceiling(budget, kind, seconds, steps, paces.step())
+    told(steps, lines)
+    kind = kind_of(lines, kind)
+    judged = status or any("judged" in line for line in lines)
+    wrong = [] if judged else over_ceiling(budget, kind, seconds, steps, paces.step())
     code = status if status >= 0 else 128 - status
     record |= {
         "kind": kind,
@@ -392,7 +454,7 @@ def run(step, command, pytest):
     if ENV.get(INSIDE):
         line["inside"] = ENV[INSIDE]
     if pytest:
-        for name in (RUN, RUN_ROOT, INSIDE):  # a test may run a check of its own
+        for name in (RUN, RUN_ROOT, INSIDE, RUN_PID):  # a test may run a check of its own
             env.pop(name, None)
         out = Path(tempfile.mkdtemp(prefix="check-budget-"))
         plugin = out / "plugin"
@@ -491,6 +553,8 @@ if _pytest and ENV.get(OUT):  # set by run()
 def main(argv):
     if argv[:1] == ["raised"] and len(argv) < 3:
         return raised(argv[1] if len(argv) == 2 else "origin/develop")
+    if argv == ["ceiling"]:
+        return ceiling()
     if argv == ["pace"]:
         print(f"{pace():.4f}")
         return 0
@@ -499,8 +563,10 @@ def main(argv):
         return whole("".join(argv[1:cut]) or "otherwise", argv[cut + 1 :])
     if argv[:1] == ["note"] and len(argv) > 1 and all("=" in word for word in argv[1:]):
         words = dict(word.split("=", 1) for word in argv[1:])
-        if "waited" in words:
-            words["waited"] = float(words["waited"])
+        words |= {key: float(words[key]) for key in ("waited",) if key in words}
+        words |= {key: int(words[key]) for key in ("tests",) if key in words}
+        if ENV.get(INSIDE):
+            words["of"] = ENV[INSIDE]
         note(**words)
         return 0
     if argv[:1] == ["judge"] and len(argv) > 1:
