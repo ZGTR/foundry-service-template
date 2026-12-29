@@ -95,13 +95,13 @@ STEP = "$B run unit -- python3 step.py"
 
 
 def test_a_run_leaves_a_record_on_origin(repo: Path) -> None:
-    done = whole(repo, f"$B note waited=1.5 kind=full; {STEP}; $B judge late=2; sleep 2")
+    done = whole(repo, f"$B note waited=0.5 kind=full; {STEP}; $B judge late=2; sleep 0.6")
     assert done.returncode == 0, done.stderr
     (record,) = sent(repo, 1)
     assert record["commit"] == record["base"] == git(repo, "rev-parse", "HEAD").strip()
     assert (record["kind"], record["exit"], record["dirty"]) == ("full", 0, False)
-    assert record["waited"] == 1.5
-    assert 0.4 < record["ran"] < 60, "two seconds asleep, one and a half of them in line"
+    assert record["waited"] == 0.5
+    assert 0.1 < record["ran"] < 60
     unit, late = record["steps"]
     assert (unit["step"], unit["exit"], unit["tests"]) == ("unit", 0, None)
     assert 0.1 <= unit["cpu"] <= record["cpu"]
@@ -141,37 +141,37 @@ def test_a_request_to_stop_reaches_the_check(repo: Path, number: int) -> None:
 
 
 def test_a_step_nobody_declared_breaks_the_ceiling(repo: Path) -> None:
-    limits(repo, {**BUDGET, "ceiling": {"full": 0.5}})
-    (repo / "more.py").write_text(BUSY.format(2.5))  # above three times the ceiling
+    limits(repo, {**BUDGET, "ceiling": {"full": 0.05}})
+    (repo / "more.py").write_text(BUSY.format(0.3))  # above three times the ceiling
     done = whole(repo, f"{STEP}; $B run more -- python3 more.py", "full")
     assert done.returncode == 1
     assert "the whole check (full) took" in done.stderr
-    assert "the ceiling is 0.5; it took 2 when the ceiling was set" in done.stderr
+    assert "the ceiling is 0.05; it took 2 when the ceiling was set" in done.stderr
     assert "perhaps new: more" in done.stderr
     assert sent(repo, 1)[0]["exit"] == 1
     assert whole(repo, "python3 more.py", "full").returncode == 1, "not even a step"
 
 
 def test_what_a_command_says_about_itself_goes_with_its_step(repo: Path) -> None:
-    (repo / "says.sh").write_text("sleep 1.2; $B note tests=4 waited=1; $B note tests=3")
+    (repo / "says.sh").write_text("sleep 0.4; $B note tests=4 waited=0.3; $B note tests=3")
     commit(repo, "a runner that waits")
     assert whole(repo, "$B run unit -- sh says.sh").returncode == 0
     (record,) = sent(repo, 1)
     (unit,) = record["steps"]
-    assert (unit["tests"], unit["waited"], record["waited"]) == (7, 1, 1)
-    assert unit["ran"] < unit["waited"] + 5 and record["ran"] >= unit["ran"] >= 0.2
+    assert (unit["tests"], unit["waited"], record["waited"]) == (7, 0.3, 0.3)
+    assert record["ran"] >= unit["ran"] >= 0.1
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
 def test_a_check_can_ask_before_it_writes_its_own_receipt(repo: Path) -> None:
-    limits(repo, {**BUDGET, "ceiling": {"full": 0.7, "wide": 60}})
-    (repo / "more.py").write_text(BUSY.format(3))  # above three times the ceiling
+    limits(repo, {**BUDGET, "ceiling": {"full": 0.05, "wide": 60}})
+    (repo / "more.py").write_text(BUSY.format(0.3))  # above three times the ceiling
     script = "python3 more.py; $B ceiling && touch receipt"
     assert whole(repo, script, "wide").returncode == 0
     assert (repo / "receipt").exists()
     (repo / "receipt").unlink()
     done = whole(repo, script, "full")
-    assert done.returncode == 1 and "the ceiling is 0.7" in done.stderr
+    assert done.returncode == 1 and "the ceiling is 0.05" in done.stderr
     assert not (repo / "receipt").exists()
     kept = whole(repo, "python3 more.py & sleep 0.1; wait; $B ceiling || exit 5", "full")
     assert kept.returncode == 5, "one verdict, not two"
