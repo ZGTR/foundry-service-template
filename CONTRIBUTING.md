@@ -25,7 +25,7 @@ whose new `why` says the reason (`check_budget.py raised` refuses anything else)
 the pass gets faster. The whole check has a limit too, the `ceiling`: it counts everything the
 check starts, so a new step must fit under it, or its pull request says what it costs and raises it.
 
-Every such run leaves a record on the `receipts` branch, in `check-runs/`: commit, steps, CPU
+Every such run leaves a record on the `check-runs` branch: commit, steps, CPU
 seconds, seconds waiting and running, tests, machine. `python3 service-kit/ci/check_runs.py report`
 shows them. A pull request that makes a check faster adds its promise to `check-budget.json`
 (`"promises": {"#123": {"step": "whole", "drop": "30%"}}`), and the report compares it with the

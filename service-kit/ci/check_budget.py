@@ -32,12 +32,17 @@ longer, so it stays red. A faster machine changes nothing.
 THE CEILING counts every process the check starts, so a step that nobody gave a limit counts too.
 It sits below the sum of the limits: steps that were made faster do not make room for new ones.
 
+EMPTY CACHES. The first run on a new machine fills the build caches, and that is work: 80 of 640 CPU
+seconds in one website. So a step names its caches, and a run that finds one of them missing is
+cold: it is judged by a limit that was measured cold, and its record says so. The limit of a warm
+run stays as tight as it was. A step without a cold limit has one limit for both.
+
 THE RECORD (29 December 2026: "nobody can say what a check really cost") is one JSON file per run:
 commit, base, kind, machine, seconds waiting and running, and for each step its CPU seconds, clock
 seconds, tests and content id. The id is a hash of the step's command and of the files that say
 what the step is: those named in the command, and those under "holds". The test files a run chose
-are not in it. `check_runs.py`, beside this file, sends the records to the `receipts` branch in the
-background and compares them. A check that is stopped half way leaves no record.
+are not in it. `check_runs.py`, beside this file, sends the records to the `check-runs` branch in
+the background and compares them. A check that is stopped half way leaves no record.
 
 A script wraps itself, once:
     here=$(git rev-parse --show-toplevel)
@@ -51,6 +56,9 @@ check-budget.json, at the root of the repository:
     slowestTest  the most seconds one test of a step may take
     ceiling      the limit of the whole check per kind of run; "otherwise" is any other kind.
                  "measured" holds it as "whole KIND"
+    caches       the files or folders per step that hold its caches, from the root of the repository
+    coldSeconds  the limit of such a step when one of them is missing or empty at its start;
+                 "measured" holds it as "STEP cold"
     holds        more files that say what a step is, as git path patterns per step
     promises     what a speed change said it would save (check_runs.py)
 
@@ -77,7 +85,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 NAME = "check-budget.json"
-LIMITS = ("cpuSeconds", "tests", "slowestTest", "ceiling")
+LIMITS = ("cpuSeconds", "tests", "slowestTest", "ceiling", "coldSeconds")
 ENV = os.environ  # noqa: TID251 - a command line tool, and the environment of what it runs
 OUT = "CHECK_BUDGET_OUT"
 # Set by `whole` for everything it starts: the file its steps add to, the checkout it runs in (a
@@ -93,6 +101,14 @@ MOST_STRETCH = 3
 def limit_of(budget, step):
     limits = budget.get("cpuSeconds", {})
     return limits.get(step, limits.get("otherwise"))
+
+
+def is_cold(budget, step):
+    """Whether this step has a cold limit and starts without one of its caches."""
+    if step not in budget.get("coldSeconds", {}):
+        return False
+    paths = [top() / name for name in budget.get("caches", {}).get(step, [])]
+    return any(not p.exists() or (p.is_dir() and not any(p.iterdir())) for p in paths)
 
 
 def pace():
@@ -137,20 +153,21 @@ class Paces:
         return stretch_of(max(self.seen))
 
 
-def over(budget, step, seconds, tests=None, slowest=None, stretch=1, stretch_test=1):
+def over(budget, step, seconds, tests=None, slowest=None, stretch=1, stretch_test=1, cold=False):
     """Every reason why this step breaks its budget. A missing limit or a missing time is one."""
     out = []
-    limit = limit_of(budget, step)
+    limit = budget["coldSeconds"][step] if cold else limit_of(budget, step)
     if limit is None:
         out.append(f"{step} has no limit in {NAME}")
     elif seconds is None:
         out.append(f"{step} has no time")
     elif seconds > limit * stretch:
-        was = budget.get("measured", {}).get(step)
+        was = budget.get("measured", {}).get(f"{step} cold" if cold else step)
         then = f"; it took {was} when the limit was set" if was is not None else ""
         if stretch > 1:
             then += f" (stretched to {limit * stretch:.1f}, this machine is slower)"
-        out.append(f"{step} took {seconds:.1f} CPU seconds, the limit is {limit}{then}")
+        kind = " with empty caches" if cold else ""
+        out.append(f"{step} took {seconds:.1f} CPU seconds{kind}, the limit is {limit}{then}")
     if tests is not None:
         most = budget.get("tests", {}).get(step)
         if most is None:
@@ -176,6 +193,9 @@ def over_ceiling(budget, kind, seconds, steps, stretch=1):
     limit = limits.get(kind, limits.get("otherwise"))
     if limit is None:
         return [f"the whole check has no ceiling for a run of kind {kind} in {NAME}"]
+    # What a step may cost more because its caches were empty, the whole check may cost more.
+    cold = {s["step"] for s in steps if s.get("cold")}
+    limit += sum(max(budget["coldSeconds"][s] - (limit_of(budget, s) or 0), 0) for s in cold)
     if seconds <= limit * stretch:
         return []
     out = f"the whole check ({kind}) took {seconds:.1f} CPU seconds, the ceiling is {limit}"
@@ -462,7 +482,10 @@ def run(step, command, pytest):
     budget = read_budget()
     env, out = dict(ENV), None
     env[INSIDE] = step
+    cold = is_cold(budget, step)
     line = {"step": step, "id": content_id(budget, step, command, pytest)}
+    if cold:
+        line["cold"] = True
     if ENV.get(INSIDE):
         line["inside"] = ENV[INSIDE]
     if pytest:
@@ -497,7 +520,8 @@ def run(step, command, pytest):
     finally:
         if out:
             shutil.rmtree(out, ignore_errors=True)
-    text = f"[budget] {step}: {seconds:.1f} CPU seconds, limit {limit_of(budget, step)}"
+    limit = f"{budget['coldSeconds'][step]}, empty caches" if cold else limit_of(budget, step)
+    text = f"[budget] {step}: {seconds:.1f} CPU seconds, limit {limit}"
     if pytest:
         text += f"; {tests} tests, limit {budget.get('tests', {}).get(step)}"
         if slowest:
@@ -508,7 +532,7 @@ def run(step, command, pytest):
     if paces.step() > 1.05:
         text += f"; limits stretched {paces.step():.2f} times, this machine is slower"
     print(text, flush=True)
-    wrong = over(budget, step, seconds, tests, slowest, paces.step(), paces.one_test())
+    wrong = over(budget, step, seconds, tests, slowest, paces.step(), paces.one_test(), cold)
     return fail(wrong) if wrong else 0
 
 

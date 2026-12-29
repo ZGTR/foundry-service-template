@@ -77,7 +77,7 @@ def sent(repo: Path, count: int) -> list[dict]:
     """The records on origin, once the background has sent `count` of them."""
     for _ in range(200):
         names = subprocess.run(
-            ["git", "ls-tree", "-r", "--name-only", "receipts", "check-runs/"],
+            ["git", "ls-tree", "-r", "--name-only", "check-runs", "check-runs/"],
             cwd=repo.parent / "origin.git",
             capture_output=True,
             text=True,
@@ -87,7 +87,7 @@ def sent(repo: Path, count: int) -> list[dict]:
             break
         time.sleep(0.1)
     assert len(names) == count
-    show = [git(repo.parent / "origin.git", "show", f"receipts:{name}") for name in names]
+    show = [git(repo.parent / "origin.git", "show", f"check-runs:{name}") for name in names]
     return [json.loads(body) for body in show]
 
 
@@ -230,17 +230,43 @@ def test_records_wait_for_the_network_and_go_with_the_next(repo: Path) -> None:
     assert len(sent(repo, 2)) == 2
 
 
-def test_the_receipts_of_others_stay(repo: Path) -> None:
-    git(repo, "switch", "-q", "--orphan", "receipts")
-    (repo / "release").mkdir()
-    (repo / "release/tree.json").write_text("{}")
-    commit(repo, "receipt")
-    git(repo, "push", "-q", "origin", "receipts")
-    git(repo, "switch", "-q", "develop")
-    git(repo, "branch", "-qD", "receipts")
+def test_release_receipts_are_not_touched_and_no_record_is_lost(repo: Path) -> None:
+    origin = repo.parent / "origin.git"
+    git(repo, "push", "-q", "origin", "develop:receipts")
+    before = git(origin, "rev-parse", "receipts")
     assert whole(repo, STEP).returncode == 0
     sent(repo, 1)
-    assert git(repo.parent / "origin.git", "show", "receipts:release/tree.json") == "{}"
+    assert whole(repo, STEP).returncode == 0
+    sent(repo, 2)
+    assert git(origin, "rev-parse", "receipts") == before
+
+
+COLD = {**BUDGET, "caches": {"unit": ["cache"]}, "ceiling": {"otherwise": 60}}
+
+
+@pytest.mark.parametrize(("warm", "cold", "word"), [(0.01, 60, "warm"), (60, 0.01, "cold")])
+def test_a_slow_step_is_red_with_a_cache_and_without_one(
+    repo: Path, warm: float, cold: float, word: str
+) -> None:
+    limits(repo, {**COLD, "cpuSeconds": {"unit": warm}, "coldSeconds": {"unit": cold}})
+    empty = whole(repo, STEP)
+    (repo / "cache").mkdir()
+    assert whole(repo, STEP).returncode == empty.returncode, "an empty folder is no cache"
+    (repo / "cache/a").write_text("x")
+    filled = whole(repo, STEP)
+    red, green = (filled, empty) if word == "warm" else (empty, filled)
+    assert (red.returncode, green.returncode) == (1, 0), red.stderr + green.stderr
+    assert ("with empty caches" in red.stderr) == (word == "cold")
+    colds = [r["steps"][0].get("cold", False) for r in sent(repo, 3)]
+    assert sorted(colds) == [False, True, True]
+
+
+def test_the_ceiling_makes_room_for_empty_caches_only_when_they_are_empty(repo: Path) -> None:
+    tight = {**COLD, "ceiling": {"otherwise": 0.001}, "coldSeconds": {"unit": 120}}
+    limits(repo, tight)
+    assert whole(repo, STEP).returncode == 0
+    (repo / "cache").write_text("x")
+    assert "the ceiling is 0.001" in whole(repo, STEP).stderr
 
 
 def record(repo: Path, at: str, cpu: float, number: int, **more: object) -> None:

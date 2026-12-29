@@ -650,7 +650,7 @@ def main(argv=None):
     ready.add_argument(
         "--ignore-branch",
         action="append",
-        default=["receipts", "gh-pages"],
+        default=["receipts", "check-runs", "gh-pages"],
         help="bookkeeping branches whose pushes are not feature work",
     )
     ready.add_argument(
