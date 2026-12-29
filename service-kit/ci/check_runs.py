@@ -171,22 +171,26 @@ def contents(commit, files):
     return git("ls-tree", "-r", commit, "--", *files)
 
 
+def contains(commit, change):
+    try:
+        git("merge-base", "--is-ancestor", change, commit)
+        return True
+    except GitFailed:
+        return False
+
+
 def held(runs, change):
-    """run id -> True, False, or None when the run's commit cannot be found."""
+    """run id -> True, False, or None when the run's commit cannot be found and its base is old."""
     files = git("diff", "--name-only", "--no-renames", f"{change}^1", change).splitlines()
     wanted, answers = contents(change, files), {}
-    for commit in {run["commit"] for run in runs}:
+    for commit, base in {run["commit"]: run.get("base") for run in runs}.items():
         if not has(commit):
             try:
                 fetch(commit)
-            except GitFailed:
-                answers[commit] = None
+            except GitFailed:  # amended since; what it was built on can still say that it held it
+                answers[commit] = True if base and has(base) and contains(base, change) else None
                 continue
-        try:
-            git("merge-base", "--is-ancestor", change, commit)
-            answers[commit] = True
-        except GitFailed:
-            answers[commit] = contents(commit, files) == wanted
+        answers[commit] = contains(commit, change) or contents(commit, files) == wanted
     return {run["run"]: answers[run["commit"]] for run in runs}
 
 

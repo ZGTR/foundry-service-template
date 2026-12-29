@@ -187,7 +187,8 @@ def over_ceiling(budget, kind, seconds, steps, stretch=1):
     if named:
         largest = ", ".join(f"{s['step']} {s['cpu']:.0f}" for s in named[:5])
         out += f". Its largest steps: {largest}"
-    new = sorted({s["step"] for s in steps} - measured.keys())
+    known = {n for k, v in measured.items() for n in (v if isinstance(v, dict) else [k])}
+    new = sorted({s["step"] for s in steps} - known)
     if new:
         out += f". Without a measured time, so perhaps new: {', '.join(new[:8])}"
     return [out]

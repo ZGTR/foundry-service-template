@@ -276,6 +276,7 @@ def test_runs_are_sorted_by_the_version_they_held(repo: Path) -> None:
     record(repo, old, 9, 9, dirty=True)
     record(repo, old, 9, 10, kind="small")
     record(repo, "1" * 40, 9, 11)
+    record(repo, "2" * 40, 63, 12, base=later)  # amended after its run, but built on the change
 
     def line(*args: str) -> str:
         done = call(repo, "check_runs.py", "report", *args)
@@ -283,7 +284,7 @@ def test_runs_are_sorted_by_the_version_they_held(repo: Path) -> None:
         return next(ln for ln in done.stdout.splitlines() if "#7" in ln and " full " in ln)
 
     asked = line("--change", "#7", "--promised", "35%")
-    assert "100 (4)" in asked and "61 (3)" in asked and "39%" in asked and "kept" in asked
+    assert "100 (4)" in asked and "62 (4)" in asked and "38%" in asked and "kept" in asked
     assert "1 run(s) whose commit is gone" in asked
     assert "less than promised" in line("--change", "#7", "--promised", "50%", "--step", "unit")
     assert "MISSED" in line("--change", "#7", "--promised", "90")
