@@ -15,5 +15,26 @@
   "slowestTest": {
     "pytest-fake": 190,
     "pytest-real": 190
+  },
+  "ceiling": {
+    "full": 1700
+  },
+  "holds": {
+    "pytest-fake": [
+      "tests/**/conftest.py",
+      "tests/conftest.py",
+      "pyproject.toml",
+      "requirements/test.lock",
+      "service-kit/ci/second_pass.py",
+      "service-kit/testing/**"
+    ],
+    "pytest-real": [
+      "tests/**/conftest.py",
+      "tests/conftest.py",
+      "pyproject.toml",
+      "requirements/test.lock",
+      "service-kit/ci/second_pass.py",
+      "service-kit/testing/**"
+    ]
   }
 }
