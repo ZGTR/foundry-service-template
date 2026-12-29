@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -123,6 +124,20 @@ def test_the_number_of_tests_and_the_step_around_it_are_recorded(repo: Path) -> 
 def test_a_red_check_keeps_its_exit_code_and_its_record(repo: Path) -> None:
     assert whole(repo, f"{STEP}; exit 7").returncode == 7
     assert sent(repo, 1)[0]["exit"] == 7
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_a_request_to_stop_reaches_the_check(repo: Path, number: int) -> None:
+    script = "trap 'touch stopped; exit 9' TERM INT; touch started; sleep 60 & wait"
+    guard = [sys.executable, str(KIT / "check_budget.py")]
+    check = subprocess.Popen([*guard, "whole", "--", "bash", "-c", script], cwd=repo)
+    for _ in range(100):
+        if (repo / "started").exists():
+            break
+        time.sleep(0.1)
+    check.send_signal(number)
+    assert check.wait(timeout=30) == 9
+    assert (repo / "stopped").exists()
 
 
 def test_a_step_nobody_declared_breaks_the_ceiling(repo: Path) -> None:

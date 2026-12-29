@@ -58,6 +58,7 @@ The home of this file is ZGTR/foundry-service-template, service-kit/ci/check_bud
 Other repositories hold a copy.
 """
 
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -66,6 +67,7 @@ import platform
 import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -423,11 +425,20 @@ def call(command, env):
 
     Linux hands such an orphan to process 1 and its CPU seconds are lost, so there this program
     asks to be given them. A Mac has no such request, and a limit measured on Linux still holds.
+    A request to stop goes to the command, which knows what it has to stop.
     """
-    if sys.platform != "linux":
-        return subprocess.run(command, env=env, check=False).returncode
-    ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
     child = subprocess.Popen(command, env=env)
+
+    def pass_on(number, _):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child.pid, number)
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, pass_on)
+    if sys.platform != "linux":
+        return child.wait()
     while child.returncode is None:
         pid, status = os.waitpid(-1, 0)
         if pid == child.pid:

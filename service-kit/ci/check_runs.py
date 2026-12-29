@@ -162,9 +162,7 @@ def find_change(name):
     number = name[1:]
     for line in git("log", "--first-parent", "--format=%H %s", TRUNK).splitlines():
         commit, _, subject = line.partition(" ")
-        if subject.endswith(f"(#{number})") or subject.startswith(
-            f"Merge pull request #{number} "
-        ):
+        if subject.endswith(f"(#{number})") or subject.startswith(f"Merge pull request #{number} "):
             return commit
     return None
 
