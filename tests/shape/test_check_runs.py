@@ -139,7 +139,7 @@ def test_work_of_other_programs_is_told_and_not_counted(repo: Path) -> None:
         done = whole(repo, "sleep 1.5")
     finally:
         other.kill()
-        other.wait()
+        other.wait(timeout=10)
     (record,) = sent(repo, 1)
     assert done.returncode == 0 and "other programs used" in done.stdout
     assert record["beside"] > 0.5 > record["cpu"]
