@@ -2,7 +2,7 @@
   "files": {
     "service-kit/README.md": "02537842aaebc072d7996c08a5b345b776a2035040144501310309cf7c84f8a8",
     "service-kit/ci/arm.sh": "52a19a1f5b94ca2c5742d582e367743d7f864f51d67db25475811a30919f4b6d",
-    "service-kit/ci/check_budget.py": "699463bb241bb0a3614763742b20917680898c0264d3b68cc3f676e7be62ec92",
+    "service-kit/ci/check_budget.py": "1f93e2cacd376b767bff067c4c789f4e571e95aaa7f04c2cf5b03e406ccb3e39",
     "service-kit/ci/check_runs.py": "c405341b4f0780c8bbfc1ef6f898afb6695bcf00199d02dade3cdaae928000be",
     "service-kit/ci/deploy_env.py": "12c0a63157945727203f790f5577a3f28e44b3b5c1b0c9f80b037b82db6b59dd",
     "service-kit/ci/lambda_release.sh": "a84ec5ca2ef3ed2852179188a8e10643d9ae5c8a0e97ec53fdc733ba69085012",
@@ -170,5 +170,5 @@
       ".github/workflows/ci.yml": "050c634670e68d98c5db8c12e42ad80898ce88ffce70a529d19871cb105c6dbe"
     }
   },
-  "template_revision": "bfe59b0eed66565c0a45339ce1821b68e3870ab7"
+  "template_revision": "09e9a77a9df6da64a12966d77aa06a3dc56844d6"
 }
