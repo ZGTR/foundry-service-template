@@ -22,7 +22,14 @@ The merge check of a service fails when its tests got slower: run
 test pass: CPU seconds, number of tests and slowest single test. A pass above one is red and is
 named with its old and new time. Make it faster, or raise the limit in a pull request of its own
 whose new `why` says the reason (`check_budget.py raised` refuses anything else); lower it when
-the pass gets faster.
+the pass gets faster. The whole check has a limit too, the `ceiling`: it counts everything the
+check starts, so a new step must fit under it, or its pull request says what it costs and raises it.
+
+Every such run leaves a record on the `receipts` branch, in `check-runs/`: commit, steps, CPU
+seconds, seconds waiting and running, tests, machine. `python3 service-kit/ci/check_runs.py report`
+shows them. A pull request that makes a check faster adds its promise to `check-budget.json`
+(`"promises": {"#123": {"step": "whole", "drop": "30%"}}`), and the report compares it with the
+runs that held the change.
 
 The tests use real PostgreSQL, Redis and AWS endpoints started through Docker Compose,
 not mocks. A skipped test is not a pass: CI sets `REQUIRE_REAL_RESOURCES=1`, so fix the

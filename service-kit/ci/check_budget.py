@@ -1,12 +1,21 @@
-"""Fail the merge check when a step costs more than its limit in check-budget.json.
+"""Fail the merge check when it, or a step of it, costs more than its limit in check-budget.json.
 
 Owner, 28 December 2026: "guards on the new duration so we fail the merge if they are up".
 
+    python3 check_budget.py whole [KIND] -- COMMAND...
+                                                      run the whole merge check, hold everything it
+                                                      starts to one ceiling, and save its record
     python3 check_budget.py run STEP -- COMMAND...    run it, then judge its cost
     python3 check_budget.py run STEP --pytest -- pytest ...
                                                       and its number of tests and slowest test
     python3 check_budget.py judge STEP=SECONDS ...    judge costs measured elsewhere; SECONDS@PACE
                                                       when the pace was measured beside them
+    python3 check_budget.py note kind=full waited=9   tell the record what kind of run this is and
+                                                      how long it stood in line (seconds, added up)
+                                                      tests=5, inside a step: how many it ran
+    python3 check_budget.py ceiling                   hold what the check cost so far to it, now;
+                                                      for a check that writes a receipt of its own,
+                                                      right before it does
     python3 check_budget.py pace                      print the machine's pace, for judge
     python3 check_budget.py raised [BASE]             refuse a limit raised beside other changes
 
@@ -20,32 +29,61 @@ small calculation is timed before, during and after a step, and a slower machine
 limit by as much, at most three times. A step that really grew is as much slower as its limit is
 longer, so it stays red. A faster machine changes nothing.
 
+THE CEILING counts every process the check starts, so a step that nobody gave a limit counts too.
+It sits below the sum of the limits: steps that were made faster do not make room for new ones.
+
+THE RECORD (29 December 2026: "nobody can say what a check really cost") is one JSON file per run:
+commit, base, kind, machine, seconds waiting and running, and for each step its CPU seconds, clock
+seconds, tests and content id. The id is a hash of the step's command and of the files that say
+what the step is: those named in the command, and those under "holds". The test files a run chose
+are not in it. `check_runs.py`, beside this file, sends the records to the `receipts` branch in the
+background and compares them. A check that is stopped half way leaves no record.
+
+A script wraps itself, once:
+    here=$(git rev-parse --show-toplevel)
+    [ "${CHECK_RUN_ROOT:-}" = "$here" ] || exec python3 check_budget.py whole full -- bash "$0" "$@"
+
 check-budget.json, at the root of the repository:
     why          why the limits are what they are
     measured     CPU seconds per step when the limit was set
     cpuSeconds   the limit per step; "otherwise" is the limit of a step that is not named
     tests        the most tests a step may run
     slowestTest  the most seconds one test of a step may take
+    ceiling      the limit of the whole check per kind of run; "otherwise" is any other kind.
+                 "measured" holds it as "whole KIND"
+    holds        more files that say what a step is, as git path patterns per step
+    promises     what a speed change said it would save (check_runs.py)
 
 The home of this file is ZGTR/foundry-service-template, service-kit/ci/check_budget.py.
 Other repositories hold a copy.
 """
 
+import contextlib
 import ctypes
+import hashlib
 import json
 import os
+import platform
+import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 NAME = "check-budget.json"
-LIMITS = ("cpuSeconds", "tests", "slowestTest")
+LIMITS = ("cpuSeconds", "tests", "slowestTest", "ceiling")
+ENV = os.environ  # noqa: TID251 - a command line tool, and the environment of what it runs
 OUT = "CHECK_BUDGET_OUT"
+# Set by `whole` for everything it starts: the file its steps add to, the checkout it runs in (a
+# test that runs a check in another repository must not add to it), and the step they are inside.
+RUN, RUN_ROOT, INSIDE = "CHECK_RUN", "CHECK_RUN_ROOT", "CHECK_RUN_INSIDE"
+RUN_PID = "CHECK_RUN_PID"  # the process of `whole`
 SUBREAPER = 36  # prctl(2), Linux only
 # Seconds of the calculation on the machine whose runs set the limits, 28 December 2026.
 PACE = 0.056
@@ -132,6 +170,30 @@ def over(budget, step, seconds, tests=None, slowest=None, stretch=1, stretch_tes
     return out
 
 
+def over_ceiling(budget, kind, seconds, steps, stretch=1):
+    """Why the whole check breaks its ceiling, with the steps that are new since it was set."""
+    limits, measured = budget.get("ceiling", {}), budget.get("measured", {})
+    limit = limits.get(kind, limits.get("otherwise"))
+    if limit is None:
+        return [f"the whole check has no ceiling for a run of kind {kind} in {NAME}"]
+    if seconds <= limit * stretch:
+        return []
+    out = f"the whole check ({kind}) took {seconds:.1f} CPU seconds, the ceiling is {limit}"
+    if f"whole {kind}" in measured:
+        out += f"; it took {measured[f'whole {kind}']} when the ceiling was set"
+    if stretch > 1:
+        out += f" (stretched to {limit * stretch:.1f}, this machine is slower)"
+    named = [s for s in sorted(steps, key=lambda s: -(s["cpu"] or 0)) if s["cpu"] is not None]
+    if named:
+        largest = ", ".join(f"{s['step']} {s['cpu']:.0f}" for s in named[:5])
+        out += f". Its largest steps: {largest}"
+    known = {n for k, v in measured.items() for n in (v if isinstance(v, dict) else [k])}
+    new = sorted({s["step"] for s in steps} - known)
+    if new:
+        out += f". Without a measured time, so perhaps new: {', '.join(new[:8])}"
+    return [out]
+
+
 def bad_raise(was, now, files):
     """Why the limits `now` may not replace `was`: a higher one comes alone, with a new reason."""
     if was is None:
@@ -160,8 +222,8 @@ def bad_raise(was, now, files):
     return None
 
 
-def git(*args):
-    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+def git(*args, stdin=None):
+    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False, input=stdin)
     return done.stdout if done.returncode == 0 else None
 
 
@@ -179,6 +241,171 @@ def fail(lines):
     advice = f"Make it faster, or raise the limit in {NAME}, in a pull request that says why."
     print(f"[budget] {advice}", file=sys.stderr, flush=True)
     return 1
+
+
+def content_id(budget, step, command=(), pytest=False):
+    """Two runs of a step have the same id when they ran the same version of it."""
+    root, words, files = top().resolve(), [], []
+    for word in command:
+        path = Path(word)
+        if len(word) < 200 and path.exists():
+            if pytest and (path.is_dir() or path.suffix == ".py"):
+                continue  # the tests a run chose
+            if path.is_file() and path.resolve().is_relative_to(root):
+                files.append(str(path.resolve().relative_to(root)))
+            word = path.name
+        elif pytest and "::" in word:
+            continue
+        # A folder outside the repository differs from machine to machine.
+        word = re.sub(r"(?<![\w.])/(?:[^\s/'\"]+/)+", "", word)
+        words.append(re.sub(r"^python[\d.]*$", "python", word))
+    patterns = [*files, *budget.get("holds", {}).get(step, [])]
+    blobs = ""
+    if patterns:
+        here = ("-C", str(root))
+        listed = git(*here, "ls-files", "-co", "--exclude-standard", "--", *patterns) or ""
+        there = [f for f in sorted(set(listed.splitlines())) if (root / f).is_file()]
+        hashed = git(*here, "hash-object", "--stdin-paths", stdin="\n".join(there))
+        blobs = "\n".join(there) + (hashed or "")
+    return hashlib.sha256(json.dumps([words, blobs]).encode()).hexdigest()[:12]
+
+
+def note(**line):
+    """Add a line to the record of the run this is part of, if it is part of one."""
+    if in_a_run():
+        with open(ENV[RUN], "a") as file:
+            file.write(json.dumps(line) + "\n")
+
+
+def in_a_run():
+    return bool(ENV.get(RUN)) and ENV.get(RUN_ROOT) == str(top())
+
+
+def so_far(root):
+    """CPU seconds of process `root`'s children and of all they started, while they still run."""
+    table = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            text = stat.read_text()
+        except OSError:
+            continue  # it ended
+        fields = text[text.rindex(")") + 2 :].split()
+        own, waited_for = (sum(map(int, fields[at : at + 2])) for at in (11, 13))
+        table[int(stat.parent.name)] = (int(fields[1]), own, waited_for)
+    total, mine, grew = table[root][2], {root}, True
+    while grew:
+        more = {pid for pid, (parent, *_) in table.items() if parent in mine} - mine
+        total += sum(table[pid][1] + table[pid][2] for pid in more)
+        mine |= more
+        grew = bool(more)
+    return total / os.sysconf("SC_CLK_TCK")
+
+
+def ceiling():
+    """Judge the whole check before its end. `whole` then takes this answer for its own."""
+    if not in_a_run() or sys.platform != "linux":
+        return 0  # `whole` judges at the end
+    lines = [json.loads(line) for line in Path(ENV[RUN]).read_text().splitlines()]
+    steps = [line for line in lines if "step" in line]
+    slow = sorted([stretch_of(pace()), *(s["slow"] for s in steps)])
+    seconds = so_far(int(ENV[RUN_PID]))
+    kind = kind_of(lines, ENV.get("CHECK_RUN_KIND"))
+    wrong = over_ceiling(read_budget(), kind, seconds, steps, slow[len(slow) * 3 // 4])
+    print(f"[budget] so far {seconds:.1f} CPU seconds ({kind})", flush=True)
+    note(judged=bool(wrong))
+    return fail(wrong) if wrong else 0
+
+
+def kind_of(lines, given):
+    return next((line["kind"] for line in reversed(lines) if "kind" in line), given)
+
+
+def told(steps, lines):
+    """Put what a command said about itself with the step it ran in."""
+    for line in lines:
+        step = next((s for s in reversed(steps) if s["step"] == line.get("of")), None)
+        if step and "tests" in line:
+            step["tests"] = (step.get("tests") or 0) + line["tests"]
+        if step and "waited" in line:
+            step["waited"] = round(step.get("waited", 0) + line["waited"], 1)
+            step["ran"] = round(step["ran"] - line["waited"], 1)
+
+
+def whole(kind, command):
+    """Run the whole check: its record is saved whatever comes out, its ceiling holds if green."""
+    budget, root = read_budget(), top()
+    now = datetime.now(timezone.utc)  # noqa: UP017 - a Mac has an older Python
+    head = (git("rev-parse", "HEAD") or "").strip()
+    record = {
+        "version": 1,
+        "run": f"{now:%Y%m%dT%H%M%SZ}-{os.urandom(3).hex()}",
+        "at": f"{now:%Y-%m-%dT%H:%M:%SZ}",
+        "commit": head,
+        "base": (git("merge-base", "origin/develop", "HEAD") or "").strip() or None,
+        "dirty": bool(git("status", "--porcelain")),
+        "machine": f"{sys.platform}-{platform.machine()}-{os.cpu_count()}cpu",
+    }
+    with tempfile.TemporaryDirectory(prefix="check-run-") as folder:
+        file = Path(folder) / "lines"
+        file.touch()
+        env = {**ENV, RUN: str(file), RUN_ROOT: str(root), RUN_PID: str(os.getpid())}
+        env |= {"CHECK_RUN_KIND": kind}
+        env.pop(INSIDE, None)
+        before, clock = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
+        with Paces() as paces:
+            status = call(command, env)
+        clock, seconds = time.monotonic() - clock, spent(before)
+        lines = [json.loads(line) for line in file.read_text().splitlines()]
+    steps = [line for line in lines if "step" in line]
+    waited = sum(line.get("waited", 0) for line in lines)
+    told(steps, lines)
+    kind = kind_of(lines, kind)
+    judged = status or any("judged" in line for line in lines)
+    wrong = [] if judged else over_ceiling(budget, kind, seconds, steps, paces.step())
+    code = status if status >= 0 else 128 - status
+    record |= {
+        "kind": kind,
+        "exit": code or int(bool(wrong)),
+        "slow": round(paces.step(), 2),
+        "cpu": round(seconds, 1),
+        "ran": round(clock - waited, 1),
+        "waited": round(waited, 1),
+        "steps": steps,
+    }
+    ceiling = budget.get("ceiling", {})
+    print(
+        f"[budget] whole check ({kind}): {seconds:.1f} CPU seconds, ceiling "
+        f"{ceiling.get(kind, ceiling.get('otherwise'))}; {record['ran']:.0f} seconds running, "
+        f"{waited:.0f} waiting in line; {len(steps)} steps; {save(record)}",
+        flush=True,
+    )
+    return fail(wrong) if wrong else code
+
+
+def save(record):
+    """Keep the record in the clone and send it in the background. Never a reason to be red."""
+    try:
+        common = Path.cwd() / (git("rev-parse", "--git-common-dir") or "").strip()
+        folder = common.resolve() / "check-runs"
+        folder.mkdir(exist_ok=True)
+        waiting = len(list(folder.glob("*.json")))
+        part = folder / f"{record['run']}.part"
+        part.write_text(json.dumps(record) + "\n")
+        part.rename(part.with_suffix(".json"))
+        sender = Path(__file__).with_name("check_runs.py")
+        if sender.exists():
+            with open(folder / "send.log", "w") as log:
+                subprocess.Popen(
+                    [sys.executable, "-B", str(sender), "send"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                    start_new_session=True,
+                )
+    except OSError as error:
+        return f"its record was NOT saved: {error}"
+    late = f" ({waiting} earlier not sent yet, see {folder}/send.log)" if waiting else ""
+    return f"record {record['run']}{late}"
 
 
 def raised(base):
@@ -199,11 +426,20 @@ def call(command, env):
 
     Linux hands such an orphan to process 1 and its CPU seconds are lost, so there this program
     asks to be given them. A Mac has no such request, and a limit measured on Linux still holds.
+    A request to stop goes to the command, which knows what it has to stop.
     """
-    if sys.platform != "linux":
-        return subprocess.run(command, env=env, check=False).returncode
-    ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(SUBREAPER, 1, 0, 0, 0)
     child = subprocess.Popen(command, env=env)
+
+    def pass_on(number, _):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child.pid, number)
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, pass_on)
+    if sys.platform != "linux":
+        return child.wait()
     while child.returncode is None:
         pid, status = os.waitpid(-1, 0)
         if pid == child.pid:
@@ -216,10 +452,22 @@ def call(command, env):
     return child.returncode
 
 
+def spent(before):
+    """CPU seconds of the finished children since `before`."""
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+
+
 def run(step, command, pytest):
     budget = read_budget()
-    env, out = dict(os.environ), None  # noqa: TID251 - the environment of the command it runs
+    env, out = dict(ENV), None
+    env[INSIDE] = step
+    line = {"step": step, "id": content_id(budget, step, command, pytest)}
+    if ENV.get(INSIDE):
+        line["inside"] = ENV[INSIDE]
     if pytest:
+        for name in (RUN, RUN_ROOT, INSIDE, RUN_PID):  # a test may run a check of its own
+            env.pop(name, None)
         out = Path(tempfile.mkdtemp(prefix="check-budget-"))
         plugin = out / "plugin"
         plugin.mkdir()
@@ -228,36 +476,38 @@ def run(step, command, pytest):
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(plugin), env.get("PYTHONPATH")]))
         command = [*command, "-p", "check_budget"]
     try:
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        before, clock = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
         with Paces() as paces:
             status = call(command, env)
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        clock, seconds = time.monotonic() - clock, spent(before)
+        status = status if status >= 0 else 128 - status
+        parts = [json.loads(p.read_text()) for p in out.glob("*.json")] if pytest else []
+        tests = sum(p["tests"] for p in parts) if parts else None
+        line |= {"cpu": round(seconds, 1), "ran": round(clock, 1), "tests": tests}
+        note(**line, slow=round(paces.step(), 2), exit=status)
         if status:
-            return status if status > 0 else 128 - status
-        seconds = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
-        tests = slowest = None
+            return status
+        slowest = None
         if pytest:
-            parts = [json.loads(p.read_text()) for p in out.glob("*.json")]
             if not parts:
                 return fail([f"{step}: pytest did not report its tests"])
-            tests = sum(p["tests"] for p in parts)
             slowest = sorted((tuple(s) for p in parts for s in p["slowest"]), key=lambda s: -s[1])[
                 :5
             ]
     finally:
         if out:
             shutil.rmtree(out, ignore_errors=True)
-    line = f"[budget] {step}: {seconds:.1f} CPU seconds, limit {limit_of(budget, step)}"
+    text = f"[budget] {step}: {seconds:.1f} CPU seconds, limit {limit_of(budget, step)}"
     if pytest:
-        line += f"; {tests} tests, limit {budget.get('tests', {}).get(step)}"
+        text += f"; {tests} tests, limit {budget.get('tests', {}).get(step)}"
         if slowest:
-            line += (
+            text += (
                 f"; slowest {slowest[0][1]:.1f}, limit {budget.get('slowestTest', {}).get(step)}"
                 f" ({slowest[0][0]})"
             )
     if paces.step() > 1.05:
-        line += f"; limits stretched {paces.step():.2f} times, this machine is slower"
-    print(line, flush=True)
+        text += f"; limits stretched {paces.step():.2f} times, this machine is slower"
+    print(text, flush=True)
     wrong = over(budget, step, seconds, tests, slowest, paces.step(), paces.one_test())
     return fail(wrong) if wrong else 0
 
@@ -273,6 +523,7 @@ def judge(pairs):
             seconds, stretch = None, 1
         limit = limit_of(budget, step)
         print(f"[budget] {step}: {text or 'no time'} CPU seconds, limit {limit}", flush=True)
+        note(step=step, id=content_id(budget, step), cpu=seconds, slow=round(stretch, 2))
         wrong += over(budget, step, seconds, stretch=stretch)
     return fail(wrong) if wrong else 0
 
@@ -291,7 +542,7 @@ try:
 except ImportError:  # the command line needs no pytest
     _pytest = None
 
-if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
+if _pytest and ENV.get(OUT):  # set by run()
 
     @_pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(item):
@@ -306,7 +557,7 @@ if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
             )[:5]
 
     def pytest_sessionfinish(session):
-        out = Path(os.environ[OUT])  # noqa: TID251 - set by run()
+        out = Path(ENV[OUT])
         if out.is_dir():
             (out / f"{os.getpid()}.json").write_text(json.dumps(_seen))
 
@@ -314,8 +565,21 @@ if _pytest and os.environ.get(OUT):  # noqa: TID251 - set by run()
 def main(argv):
     if argv[:1] == ["raised"] and len(argv) < 3:
         return raised(argv[1] if len(argv) == 2 else "origin/develop")
+    if argv == ["ceiling"]:
+        return ceiling()
     if argv == ["pace"]:
         print(f"{pace():.4f}")
+        return 0
+    if argv[:1] == ["whole"] and "--" in argv[1:3] and argv[-1] != "--":
+        cut = argv.index("--")
+        return whole("".join(argv[1:cut]) or "otherwise", argv[cut + 1 :])
+    if argv[:1] == ["note"] and len(argv) > 1 and all("=" in word for word in argv[1:]):
+        words = dict(word.split("=", 1) for word in argv[1:])
+        words |= {key: float(words[key]) for key in ("waited",) if key in words}
+        words |= {key: int(words[key]) for key in ("tests",) if key in words}
+        if ENV.get(INSIDE):
+            words["of"] = ENV[INSIDE]
+        note(**words)
         return 0
     if argv[:1] == ["judge"] and len(argv) > 1:
         return judge(argv[1:])

@@ -99,6 +99,13 @@ require_a_usable_interpreter() {
 }
 require_a_usable_interpreter
 
+# VERIFY_BUDGET=1 on its own, not inside a larger merge gate: this script IS the whole check. It
+# starts itself again under `check_budget.py whole`, which holds it to the ceiling in
+# check-budget.json and saves the record of the run (`check_runs.py`).
+if [ "${VERIFY_BUDGET:-}" = 1 ] && [ "${CHECK_RUN_ROOT:-}" != "$(git rev-parse --show-toplevel)" ]; then
+    exec "$PYTHON" "$KIT_DIR/ci/check_budget.py" whole full -- bash "$KIT_DIR/ci/verify.sh" "$@"
+fi
+
 # The accumulator, and the RAN/SKIPPED/FAILED it maintains. Sourced rather than
 # written here so that `tests/shape/test_verify_arm.py` can drive it directly
 # with commands that exit 0, 1, 2 and 3 -- see arm.sh's own header for the
