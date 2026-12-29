@@ -2,8 +2,8 @@
   "files": {
     "service-kit/README.md": "38d223d51c4cd083449ee4d5d581bc873624c5b682e6d66c3dad2f9fa1aa2e3e",
     "service-kit/ci/arm.sh": "52a19a1f5b94ca2c5742d582e367743d7f864f51d67db25475811a30919f4b6d",
-    "service-kit/ci/check_budget.py": "69ab1f70ed24d05b28ea443b02032f8a31860d93dff11ea17c2f0953bd767cfc",
-    "service-kit/ci/check_runs.py": "2b29c15f3c331e03fffd3d44c8e56f5e3739eafc720bd54656c000a47e789c71",
+    "service-kit/ci/check_budget.py": "a21964d1626cd71b0a9895eeecab44834bff443ead5c13bea665990753a21e1f",
+    "service-kit/ci/check_runs.py": "f5554fe98af1d92dae32acade7a0b0c75aa666b4d3a3a75a907a33dd8504b631",
     "service-kit/ci/deploy_env.py": "12c0a63157945727203f790f5577a3f28e44b3b5c1b0c9f80b037b82db6b59dd",
     "service-kit/ci/lambda_release.sh": "a84ec5ca2ef3ed2852179188a8e10643d9ae5c8a0e97ec53fdc733ba69085012",
     "service-kit/ci/openapi_breaking.sh": "e827d3f7cea08880fdaad1ac49b14b8577d3f3f28f5be8cf6eadc0305049d7cd",
@@ -170,5 +170,5 @@
       ".github/workflows/ci.yml": "050c634670e68d98c5db8c12e42ad80898ce88ffce70a529d19871cb105c6dbe"
     }
   },
-  "template_revision": "8fe1db21c36da70e958a44747973e87f07cb1507"
+  "template_revision": "9f54e0cba1cfcdffd7450794dd7b25fd08cbad9b"
 }

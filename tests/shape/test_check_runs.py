@@ -132,6 +132,20 @@ def test_steps_that_waited_beside_each_other_do_not_add_up(repo: Path) -> None:
     assert [step["waited"] for step in record["steps"]] == [90, 90]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="read from /proc")
+def test_work_of_other_programs_is_told_and_not_counted(repo: Path) -> None:
+    other = subprocess.Popen([sys.executable, "-c", BUSY.format(30)])
+    try:
+        done = whole(repo, "sleep 1.5")
+    finally:
+        other.kill()
+        other.wait(timeout=10)
+    (record,) = sent(repo, 1)
+    assert done.returncode == 0 and "other programs used" in done.stdout
+    assert record["beside"] > 0.5 > record["cpu"]
+    assert record["stolen"] >= 0 and record["pace"] > 0
+
+
 def test_a_red_check_keeps_its_exit_code_and_its_record(repo: Path) -> None:
     assert whole(repo, f"{STEP}; exit 7").returncode == 7
     assert sent(repo, 1)[0]["exit"] == 7
@@ -338,3 +352,24 @@ def test_no_verdict_on_a_few_runs(repo: Path) -> None:
     done = call(repo, "check_runs.py", "report", "--change", "#8", "--promised", "10%")
     assert "40%" in done.stdout and "no verdict, too few runs" in done.stdout
     assert "not merged yet" in call(repo, "check_runs.py", "report", "--change", "#9").stdout
+
+
+def test_a_run_of_a_few_tests_is_not_compared_with_a_run_of_all(repo: Path) -> None:
+    def ran(at: str, cpu: float, number: int, tests: int) -> None:
+        step = {"step": "unit", "id": "i", "cpu": cpu, "ran": cpu, "tests": tests, "slow": 1}
+        record(repo, at, cpu, number, steps=[step])
+
+    old = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "step.py").write_text("")
+    new = commit(repo, "Faster (#8)")
+    git(repo, "push", "-q", "origin", "develop")
+    for number in range(1, 4):
+        ran(old, 100, number, 200)
+        ran(old, 9, number + 10, 20)
+        ran(new, 9, number + 20, 20)
+    few = call(repo, "check_runs.py", "report", "--change", "#8", "--promised", "30%").stdout
+    assert "no verdict, the largest runs did 200 and 20 tests or steps" in few
+    for number in range(4, 7):
+        ran(new, 70, number, 190)
+    both = call(repo, "check_runs.py", "report", "--change", "#8", "--promised", "30%").stdout
+    assert "100 (3)" in both and "70 (3)" in both and "kept; 6 smaller" in both

@@ -41,8 +41,11 @@ THE RECORD (29 December 2026: "nobody can say what a check really cost") is one 
 commit, base, kind, machine, seconds waiting and running, and for each step its CPU seconds, clock
 seconds, tests and content id. The id is a hash of the step's command and of the files that say
 what the step is: those named in the command, and those under "holds". The test files a run chose
-are not in it. `check_runs.py`, beside this file, sends the records to the `check-runs` branch in
-the background and compares them. A check that is stopped half way leaves no record.
+are not in it. It also says what else can make a run dear: the processor's model, its pace (below 1
+is faster than the machine the limits were set on), and the CPU seconds that other programs used
+beside it and that the host gave to other machines. `check_runs.py`, beside this file, sends the
+records to the `check-runs` branch in the background and compares them. A check that is stopped
+half way leaves no record.
 
 A script wraps itself, once:
     here=$(git rev-parse --show-toplevel)
@@ -148,9 +151,34 @@ class Paces:
         """Three quarters of the samples were at least this fast; of two samples, the slower."""
         return stretch_of(sorted(self.seen)[len(self.seen) * 3 // 4])
 
+    def raw(self):
+        """The same as step(), not held between 1 and three."""
+        return sorted(self.seen)[len(self.seen) * 3 // 4] / PACE
+
     def one_test(self):
         """A single test can fall in the slowest moment."""
         return stretch_of(max(self.seen))
+
+
+def machine_busy():
+    """CPU seconds the whole machine has worked, and those its host gave to others; Linux only."""
+    try:
+        times = [int(n) / os.sysconf("SC_CLK_TCK") for n in _first("/proc/stat", "cpu ").split()]
+        return sum(times[:3]) + sum(times[5:7]), times[7]
+    except (OSError, StopIteration, IndexError):
+        return None
+
+
+def _first(file, start):
+    with open(file) as lines:
+        return next(line for line in lines if line.startswith(start))[len(start) :].strip()
+
+
+def model():
+    try:
+        return _first("/proc/cpuinfo", "model name").lstrip("\t :")
+    except (OSError, StopIteration):
+        return None
 
 
 def over(budget, step, seconds, tests=None, slowest=None, stretch=1, stretch_test=1, cold=False):
@@ -364,6 +392,7 @@ def whole(kind, command):
         "base": (git("merge-base", "origin/develop", "HEAD") or "").strip() or None,
         "dirty": bool(git("status", "--porcelain")),
         "machine": f"{sys.platform}-{platform.machine()}-{os.cpu_count()}cpu",
+        "model": model(),
     }
     with tempfile.TemporaryDirectory(prefix="check-run-") as folder:
         file = Path(folder) / "lines"
@@ -372,9 +401,11 @@ def whole(kind, command):
         env |= {"CHECK_RUN_KIND": kind}
         env.pop(INSIDE, None)
         before, clock = resource.getrusage(resource.RUSAGE_CHILDREN), time.monotonic()
+        busy = machine_busy()
         with Paces() as paces:
             status = call(command, env)
         clock, seconds = time.monotonic() - clock, spent(before)
+        worked, stolen = (b - a for a, b in zip(busy, machine_busy())) if busy else (None, None)  # noqa: B905
         lines = [json.loads(line) for line in file.read_text().splitlines()]
     steps = [line for line in lines if "step" in line]
     # Steps may wait beside each other, so only what was said of the whole run counts here.
@@ -388,16 +419,22 @@ def whole(kind, command):
         "kind": kind,
         "exit": code or int(bool(wrong)),
         "slow": round(paces.step(), 2),
+        "pace": round(paces.raw(), 2),
         "cpu": round(seconds, 1),
+        "beside": round(max(worked - seconds, 0), 1) if busy else None,
+        "stolen": round(stolen, 1) if busy else None,
         "ran": round(clock - waited, 1),
         "waited": round(waited, 1),
         "steps": steps,
     }
     ceiling = budget.get("ceiling", {})
+    beside = ""
+    if (record["beside"] or 0) > seconds / 10:
+        beside = f"other programs used {record['beside']:.0f} beside it: alone it costs less; "
     print(
         f"[budget] whole check ({kind}): {seconds:.1f} CPU seconds, ceiling "
         f"{ceiling.get(kind, ceiling.get('otherwise'))}; {record['ran']:.0f} seconds running, "
-        f"{waited:.0f} waiting in line; {len(steps)} steps; {save(record)}",
+        f"{waited:.0f} waiting in line; {len(steps)} steps; {beside}{save(record)}",
         flush=True,
     )
     return fail(wrong) if wrong else code
