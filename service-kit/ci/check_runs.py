@@ -8,7 +8,7 @@
                                                X is a commit, or a pull request as '#123'
 
 `check_budget.py whole` writes a record and starts `send` in the background. The records are on the
-branch `receipts`, one file each, check-runs/<year-month>/<run>.json. Without a network a record
+branch `check-runs`, one file each, check-runs/<year-month>/<run>.json. Without a network a record
 waits in the clone (<git folder>/check-runs) and goes with the next one.
 
 SORTED BY WHAT A RUN HELD, NEVER BY THE CLOCK. On 29 December 2026 runs split at a time of day
@@ -17,7 +17,8 @@ drop was 32. So a run is WITH a change when its commit contains it, or when each
 touched has the change's content there, as in the change's own pull request. A run whose commit
 cannot be found is counted and left out, and so is one with files that were not committed.
 
-Runs are compared only with runs of the same kind, the green ones. CPU seconds are divided by how
+Runs are compared only with runs of the same kind, the green ones; a run in which a step found its
+caches empty is a kind of its own ("full, cold"). CPU seconds are divided by how
 slow the machine was while the step ran. The middle value of each side is shown, and no verdict is
 given on fewer than FEWEST runs a side.
 
@@ -40,9 +41,9 @@ import tempfile
 from pathlib import Path
 from statistics import median
 
-BRANCH = "refs/heads/receipts"
-# A name of our own: other tools fetch the same branch at the same time, under other names.
-TIP = "refs/check-runs/receipts"
+# Not `receipts`: releases read and write that one, and many runs a day would race with them.
+BRANCH = "refs/heads/check-runs"
+TIP = "refs/check-runs/tip"
 FOLDER = "check-runs"
 TRUNK = "refs/remotes/origin/develop"
 FEWEST = 3
@@ -142,6 +143,8 @@ def read_into(found, body):
     try:
         record = json.loads(body)
         if record["version"] == 1:
+            if any(step.get("cold") for step in record["steps"]):
+                record["kind"] += ", cold"
             found[record["run"]] = record
     except (ValueError, KeyError, TypeError):
         print("a record that cannot be read was left out", file=sys.stderr)
