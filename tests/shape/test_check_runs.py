@@ -132,6 +132,20 @@ def test_steps_that_waited_beside_each_other_do_not_add_up(repo: Path) -> None:
     assert [step["waited"] for step in record["steps"]] == [90, 90]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="read from /proc")
+def test_work_of_other_programs_is_told_and_not_counted(repo: Path) -> None:
+    other = subprocess.Popen([sys.executable, "-c", BUSY.format(30)])
+    try:
+        done = whole(repo, "sleep 1.5")
+    finally:
+        other.kill()
+        other.wait()
+    (record,) = sent(repo, 1)
+    assert done.returncode == 0 and "other programs used" in done.stdout
+    assert record["beside"] > 0.5 > record["cpu"]
+    assert record["stolen"] >= 0 and record["pace"] > 0
+
+
 def test_a_red_check_keeps_its_exit_code_and_its_record(repo: Path) -> None:
     assert whole(repo, f"{STEP}; exit 7").returncode == 7
     assert sent(repo, 1)[0]["exit"] == 7
