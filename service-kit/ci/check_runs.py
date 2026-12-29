@@ -200,11 +200,17 @@ def held(runs, change):
     return {run["run"]: answers[run["commit"]] for run in runs}
 
 
+def pace_of(run, part):
+    """How slow the machine was. `slow` never says less than 1; `pace`, in newer records, does."""
+    slow = part.get("slow") or 1
+    return min(run.get("pace") or 1, 1) if slow == 1 else slow
+
+
 def cost(run, step, of):
     """What `step` of this run cost, or None when the run did not hold it."""
     parts = [run] if step == "whole" else [s for s in run["steps"] if s["step"] == step]
     values = [
-        part[of] / (part.get("slow") or 1) if of == "cpu" else part[of]
+        part[of] / pace_of(run, part) if of == "cpu" else part[of]
         for part in parts
         if part.get(of) is not None
     ]
@@ -296,7 +302,7 @@ def versions(runs, last=3):
             most = max(part.get("tests") or 0 for _, part in found)
             found = [(r, p) for r, p in found if (p.get("tests") or 0) >= most * ALIKE]
             row = [step, version, len(found)]
-            cpu = [p["cpu"] / (p.get("slow") or 1) for _, p in found if p.get("cpu") is not None]
+            cpu = [p["cpu"] / pace_of(r, p) for r, p in found if p.get("cpu") is not None]
             row.append(f"{median(cpu):.1f}" if cpu else "-")
             for what in ("ran", "tests"):
                 values = [p[what] for _, p in found if p.get(what) is not None]

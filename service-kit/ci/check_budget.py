@@ -430,7 +430,7 @@ def whole(kind, command):
     ceiling = budget.get("ceiling", {})
     beside = ""
     if (record["beside"] or 0) > seconds / 10:
-        beside = f"other programs used {record['beside']:.0f} beside it: alone it costs less; "
+        beside = f"other programs, or its own containers, used {record['beside']:.0f} beside it; "
     print(
         f"[budget] whole check ({kind}): {seconds:.1f} CPU seconds, ceiling "
         f"{ceiling.get(kind, ceiling.get('otherwise'))}; {record['ran']:.0f} seconds running, "
