@@ -121,6 +121,17 @@ def test_the_number_of_tests_and_the_step_around_it_are_recorded(repo: Path) -> 
     assert "inside" not in steps["outer"]
 
 
+def test_steps_that_waited_beside_each_other_do_not_add_up(repo: Path) -> None:
+    lines = [{"waited": 0.2}]
+    lines += [{"step": s, "id": "v", "cpu": 1, "slow": 1, "ran": 1, "waited": 90} for s in "ab"]
+    (repo / "said").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    commit(repo, "a runner with a line of its own")
+    assert whole(repo, 'cat said >> "$CHECK_RUN"; sleep 0.4').returncode == 0
+    (record,) = sent(repo, 1)
+    assert record["waited"] == 0.2 and 0 < record["ran"] < 60
+    assert [step["waited"] for step in record["steps"]] == [90, 90]
+
+
 def test_a_red_check_keeps_its_exit_code_and_its_record(repo: Path) -> None:
     assert whole(repo, f"{STEP}; exit 7").returncode == 7
     assert sent(repo, 1)[0]["exit"] == 7
