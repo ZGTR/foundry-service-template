@@ -377,7 +377,8 @@ def whole(kind, command):
         clock, seconds = time.monotonic() - clock, spent(before)
         lines = [json.loads(line) for line in file.read_text().splitlines()]
     steps = [line for line in lines if "step" in line]
-    waited = sum(line.get("waited", 0) for line in lines)
+    # Steps may wait beside each other, so only what was said of the whole run counts here.
+    waited = sum(line.get("waited", 0) for line in lines if "step" not in line)
     told(steps, lines)
     kind = kind_of(lines, kind)
     judged = status or any("judged" in line for line in lines)
