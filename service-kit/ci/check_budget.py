@@ -44,7 +44,8 @@ what the step is: those named in the command, and those under "holds". The test 
 are not in it. It also says what else can make a run dear: the processor's model, its pace (below 1
 is faster than the machine the limits were set on), and the CPU seconds that other programs used
 beside it and that the host gave to other machines. `check_runs.py`, beside this file, sends the
-records to the `check-runs` branch in the background and compares them. A check that is stopped half way leaves no record.
+records to the `check-runs` branch in the background and compares them. A check that is stopped
+half way leaves no record.
 
 A script wraps itself, once:
     here=$(git rev-parse --show-toplevel)
