@@ -18,7 +18,9 @@ touched has the change's content there, as in the change's own pull request. A r
 cannot be found is counted and left out, and so is one with files that were not committed.
 
 Runs are compared only with runs of the same kind, the green ones; a run in which a step found its
-caches empty is a kind of its own ("full, cold"). CPU seconds are divided by how
+caches empty is a kind of its own ("full, cold"). A run that took most tests from memory or chose a
+few costs little whatever the change did, so on each side only runs that did nearly as much as the
+largest one count (ALIKE; tests, or steps where no tests are known). CPU seconds are divided by how
 slow the machine was while the step ran. The middle value of each side is shown, and no verdict is
 given on fewer than FEWEST runs a side.
 
@@ -47,6 +49,7 @@ TIP = "refs/check-runs/tip"
 FOLDER = "check-runs"
 TRUNK = "refs/remotes/origin/develop"
 FEWEST = 3
+ALIKE = 0.8
 WHO = {
     f"GIT_{role}_{what}": value
     for role in ("AUTHOR", "COMMITTER")
@@ -208,6 +211,18 @@ def cost(run, step, of):
     return sum(values) if values else None
 
 
+def size(run, step):
+    """How much this run did: its tests, or its steps when it does not know its tests."""
+    parts = [s for s in run["steps"] if step in ("whole", s["step"])]
+    return sum(s.get("tests") or 0 for s in parts if not s.get("inside")) or len(parts)
+
+
+def large(side):
+    """The costs of the runs that did nearly as much as the largest one, and what that one did."""
+    most = max((size for size, _ in side), default=0)
+    return [cost for size, cost in side if size >= most * ALIKE], most
+
+
 def drop_of(text, before):
     """A promise as a share: '30%', or seconds out of `before`."""
     text = str(text)
@@ -237,21 +252,28 @@ def compare(runs, name, step, kind, of, promised):
             side = sides[run["run"]]
             unknown += side is None
             if side is not None:
-                (with_it if side else without).append(value)
+                (with_it if side else without).append((size(run, step), value))
         if not (without or with_it or kind):
             continue
+        found = len(without) + len(with_it)
+        (without, one), (with_it, other) = large(without), large(with_it)
+        small = found - len(without) - len(with_it)
         old, new = (f"{median(v):.0f} ({len(v)})" if v else "- (0)" for v in (without, with_it))
         measured, verdict = "", "no verdict, too few runs"
         if without and with_it and median(without) > 0:
             share = 1 - median(with_it) / median(without)
             measured = f"{share:.0%}"
-            if min(len(without), len(with_it)) >= FEWEST:
+            if min(one, other) < max(one, other) * ALIKE:
+                verdict = f"no verdict, the largest runs did {one} and {other} tests or steps"
+            elif min(len(without), len(with_it)) >= FEWEST:
                 verdict = "measured"
                 if promised:
                     goal = drop_of(promised, median(without))
                     verdict = "kept" if share >= goal else "less than promised"
                     if share < goal / 2:
                         verdict = "MISSED: under half of the promise"
+        if small:
+            verdict += f"; {small} smaller run(s) left out"
         if unknown:
             verdict += f"; {unknown} run(s) whose commit is gone"
         rows.append([name, step, each, old, new, promised or "", measured, verdict])
@@ -271,6 +293,8 @@ def versions(runs, last=3):
         steps.setdefault(step, []).append((order.get(first, -1), version, first, found))
     for step in sorted(steps):
         for _, version, first, found in sorted(steps[step], key=lambda v: v[0])[-last:]:
+            most = max(part.get("tests") or 0 for _, part in found)
+            found = [(r, p) for r, p in found if (p.get("tests") or 0) >= most * ALIKE]
             row = [step, version, len(found)]
             cpu = [p["cpu"] / (p.get("slow") or 1) for _, p in found if p.get("cpu") is not None]
             row.append(f"{median(cpu):.1f}" if cpu else "-")
