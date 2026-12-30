@@ -1,5 +1,6 @@
 {
-  "why": "From a run of the template itself on 28 December 2026: 4 workers on 4 CPUs, second pass 'readers', OpenTofu installed, other work beside it. Its slowest tests build a whole new service and run that service's own tests. A new service starts with these numbers: replace them with its own after its first run, they will be far lower. The ceiling of the whole check: a run on 29 December 2026 took 1269 CPU seconds, plus about 20 per cent.",
+  "why": "From a run of the template itself on 28 December 2026: 4 workers on 4 CPUs, second pass 'readers', OpenTofu installed, other work beside it. Its slowest tests build a whole new service and run that service's own tests. A new service starts with these numbers: replace them with its own after its first run, they will be far lower. The ceiling of the whole check: a run on 29 December 2026 took 1269 CPU seconds, plus about 20 per cent. 'pace' says that these numbers come from cloud machines a quarter faster than usual: a green run on 29 December 2026 cost 1427 at pace 0.74, about 1930 on a usual machine. A new service sets its own pace with its own limits, from the record of its first run.",
+  "pace": 0.74,
   "measured": {
     "pytest-fake": 695,
     "pytest-real": 483,
