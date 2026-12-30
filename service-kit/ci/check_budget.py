@@ -27,7 +27,9 @@ CPU seconds or by half of its clock time, whichever is more, so a test that only
 A cloud machine can be two to three times slower for a while, and CPU seconds with it. So a fixed
 small calculation is timed before, during and after a step, and a slower machine stretches every
 limit by as much, at most three times. A step that really grew is as much slower as its limit is
-longer, so it stays red. A faster machine changes nothing.
+longer, so it stays red. A machine faster than the one the limits come from changes nothing.
+Limits that were measured on a fast machine say so with "pace" (0.75: the calculation took three
+quarters of the usual time there), or the same work is red on a usual one.
 
 THE CEILING counts every process the check starts, so a step that nobody gave a limit counts too.
 It sits below the sum of the limits: steps that were made faster do not make room for new ones.
@@ -58,6 +60,8 @@ check-budget.json, at the root of the repository:
     tests        the most tests a step may run
     slowestTest  the most seconds one test of a step may take
     ceiling      the limit of the whole check per kind of run; "otherwise" is any other kind.
+    pace         the pace of the machine the limits were measured on, from their records; 1 if left
+                 out. A lower one stretches every limit, so it counts as a raise.
                  "measured" holds it as "whole KIND"
     caches       the files or folders per step that hold its caches, from the root of the repository
     coldSeconds  the limit of such a step when one of them is missing or empty at its start;
@@ -125,8 +129,13 @@ def pace():
     return best
 
 
-def stretch_of(seconds):
-    return min(max(seconds / PACE, 1), MOST_STRETCH)
+def stretch_of(pace, limits=1):
+    """How much longer a limit is at this pace, when it was measured at the pace `limits`."""
+    return min(max(pace / limits, 1), MOST_STRETCH)
+
+
+def pace_of_limits(budget):
+    return budget.get("pace", 1)
 
 
 class Paces:
@@ -147,17 +156,16 @@ class Paces:
         self.thread.join()
         self.seen.append(pace())
 
-    def step(self):
-        """Three quarters of the samples were at least this fast; of two samples, the slower."""
-        return stretch_of(sorted(self.seen)[len(self.seen) * 3 // 4])
-
     def raw(self):
-        """The same as step(), not held between 1 and three."""
+        """Three quarters of the samples were at least this fast; of two samples, the slower."""
         return sorted(self.seen)[len(self.seen) * 3 // 4] / PACE
 
-    def one_test(self):
+    def step(self, limits=1):
+        return stretch_of(self.raw(), limits)
+
+    def one_test(self, limits=1):
         """A single test can fall in the slowest moment."""
-        return stretch_of(max(self.seen))
+        return stretch_of(max(self.seen) / PACE, limits)
 
 
 def machine_busy():
@@ -247,6 +255,8 @@ def bad_raise(was, now, files):
     if was is None:
         return None
     higher = []
+    if pace_of_limits(now) < pace_of_limits(was):
+        higher.append(f"pace {pace_of_limits(was)} -> {pace_of_limits(now)}")
     for kind in LIMITS:
         before, after = was.get(kind, {}), now.get(kind, {})
         for step, limit in after.items():
@@ -355,10 +365,12 @@ def ceiling():
         return 0  # `whole` judges at the end
     lines = [json.loads(line) for line in Path(ENV[RUN]).read_text().splitlines()]
     steps = [line for line in lines if "step" in line]
-    slow = sorted([stretch_of(pace()), *(s["slow"] for s in steps)])
+    budget = read_budget()
+    paces = sorted([pace() / PACE, *(s.get("pace", s["slow"]) for s in steps)])
+    stretch = stretch_of(paces[len(paces) * 3 // 4], pace_of_limits(budget))
     seconds = so_far(int(ENV[RUN_PID]))
     kind = kind_of(lines, ENV.get("CHECK_RUN_KIND"))
-    wrong = over_ceiling(read_budget(), kind, seconds, steps, slow[len(slow) * 3 // 4])
+    wrong = over_ceiling(budget, kind, seconds, steps, stretch)
     print(f"[budget] so far {seconds:.1f} CPU seconds ({kind})", flush=True)
     note(judged=bool(wrong))
     return fail(wrong) if wrong else 0
@@ -413,7 +425,8 @@ def whole(kind, command):
     told(steps, lines)
     kind = kind_of(lines, kind)
     judged = status or any("judged" in line for line in lines)
-    wrong = [] if judged else over_ceiling(budget, kind, seconds, steps, paces.step())
+    stretch = paces.step(pace_of_limits(budget))
+    wrong = [] if judged else over_ceiling(budget, kind, seconds, steps, stretch)
     code = status if status >= 0 else 128 - status
     record |= {
         "kind": kind,
@@ -545,7 +558,7 @@ def run(step, command, pytest):
         parts = [json.loads(p.read_text()) for p in out.glob("*.json")] if pytest else []
         tests = sum(p["tests"] for p in parts) if parts else None
         line |= {"cpu": round(seconds, 1), "ran": round(clock, 1), "tests": tests}
-        note(**line, slow=round(paces.step(), 2), exit=status)
+        note(**line, slow=round(paces.step(), 2), pace=round(paces.raw(), 2), exit=status)
         if status:
             return status
         slowest = None
@@ -567,10 +580,12 @@ def run(step, command, pytest):
                 f"; slowest {slowest[0][1]:.1f}, limit {budget.get('slowestTest', {}).get(step)}"
                 f" ({slowest[0][0]})"
             )
-    if paces.step() > 1.05:
-        text += f"; limits stretched {paces.step():.2f} times, this machine is slower"
+    limits = pace_of_limits(budget)
+    stretch = paces.step(limits)
+    if stretch > 1.05:
+        text += f"; limits stretched {stretch:.2f} times, this machine is slower"
     print(text, flush=True)
-    wrong = over(budget, step, seconds, tests, slowest, paces.step(), paces.one_test(), cold)
+    wrong = over(budget, step, seconds, tests, slowest, stretch, paces.one_test(limits), cold)
     return fail(wrong) if wrong else 0
 
 
@@ -580,12 +595,16 @@ def judge(pairs):
         step, _, text = pair.rpartition("=")
         text, _, beside = text.partition("@")
         try:
-            seconds, stretch = float(text), stretch_of(float(beside or PACE))
+            seconds, now = float(text), float(beside) / PACE if beside else None
         except ValueError:
-            seconds, stretch = None, 1
+            seconds, now = None, None
+        # Without a pace of its own a time counts as one from the machine of the limits.
+        stretch = stretch_of(now, pace_of_limits(budget)) if now else 1
         limit = limit_of(budget, step)
         print(f"[budget] {step}: {text or 'no time'} CPU seconds, limit {limit}", flush=True)
-        note(step=step, id=content_id(budget, step), cpu=seconds, slow=round(stretch, 2))
+        note(
+            step=step, id=content_id(budget, step), cpu=seconds, slow=round(stretch_of(now or 1), 2)
+        )
         wrong += over(budget, step, seconds, stretch=stretch)
     return fail(wrong) if wrong else 0
 

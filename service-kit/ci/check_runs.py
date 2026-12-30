@@ -202,6 +202,8 @@ def held(runs, change):
 
 def pace_of(run, part):
     """How slow the machine was. `slow` never says less than 1; `pace`, in newer records, does."""
+    if part.get("pace"):
+        return part["pace"]
     slow = part.get("slow") or 1
     return min(run.get("pace") or 1, 1) if slow == 1 else slow
 

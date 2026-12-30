@@ -131,6 +131,21 @@ def test_a_slower_machine_stretches_a_limit_at_most_three_times(repo: Path) -> N
     assert "unit has no time" in call(repo, "judge", "unit=5@x").stderr
 
 
+def test_limits_from_a_fast_machine_stretch_on_a_usual_one_and_not_on_their_own(repo: Path) -> None:
+    normal = check_budget.PACE
+    fast = {"why": "x", "cpuSeconds": {"unit": 10}, "ceiling": {"full": 10}, "pace": 0.75}
+    write(repo, fast)
+    assert call(repo, "judge", f"unit=13@{normal}").returncode == 0, "the same work, usual machine"
+    assert call(repo, "judge", f"unit=14@{normal}").returncode == 1, "it grew"
+    assert call(repo, "judge", f"unit=11@{normal * 0.75}").returncode == 1, "its own machine"
+    assert call(repo, "judge", f"unit=11@{normal * 0.5}").returncode == 1, "a faster one still"
+    paces = check_budget.Paces()
+    paces.seen = [normal * 0.75] * 4
+    assert (paces.step(0.75), paces.one_test(0.75)) == (1, 1)
+    paces.seen = [normal] * 4
+    assert paces.step(0.75) == pytest.approx(4 / 3)
+
+
 def test_a_short_spell_counts_for_one_test_and_a_long_one_for_the_step() -> None:
     paces = check_budget.Paces()
     paces.seen = [check_budget.PACE] * 9 + [check_budget.PACE * 2]
@@ -172,6 +187,8 @@ HIGHER = {**WIDE, "cpuSeconds": {"unit": 70, "otherwise": 30}}
         ),
         ({**WIDE, "why": "new", "cpuSeconds": {**WIDE["cpuSeconds"], "own": 29}}, True, None),
         ({**WIDE, "why": "new", "cpuSeconds": {"otherwise": 90}}, True, "unit 60 -> 90"),
+        ({**WIDE, "why": "new", "pace": 0.75}, True, "pace 1 -> 0.75"),
+        ({**WIDE, "why": "new", "pace": 0.75}, False, None),
     ],
 )
 def test_a_higher_limit_comes_alone_and_says_why(
